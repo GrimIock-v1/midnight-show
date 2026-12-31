@@ -230,6 +230,7 @@ class AppTests(unittest.TestCase):
             self.assertEqual(mock.call_count,6)
 
     def test_87_pixel_controller_generates_color(self):
+        self.c["white_style"]="flashbulb"
         self.c["controllers"][0]["enabled"]=False
         self.c["controllers"][1].update(name="Dig-Next-2",ip="127.0.0.1",enabled=True,
             runs=[{"name":"Living room","count":87,"reverse":False}])
@@ -476,9 +477,94 @@ class AppTests(unittest.TestCase):
         self.assertEqual(engine.lead_seconds(c),10)
         self.assertEqual(engine.show_time(c,10),10)
 
+    def test_local_camera_bursts_are_small_unique_and_spatial(self):
+        # Cover the Dig-Next 2, the complete roofline and a tiny strip.
+        for lengths,excluded in (((87,),(86,)),((188,125,196,130),(67,258,275)),((5,),())):
+            events=engine.camera_events(lengths,excluded,65,2000,11,0)
+            visible=sum(lengths)-len(excluded)
+            self.assertEqual(len(events),min(13,visible))
+            used=set()
+            for start,center,lo,hi in events:
+                self.assertLess(start,2)
+                self.assertLessEqual(lo,center)
+                self.assertLessEqual(center,hi)
+                self.assertNotIn(center,excluded)
+                self.assertLessEqual(hi-lo+1,min(11,max(1,int(visible*.09))))
+                self.assertFalse(used.intersection(range(lo,hi+1)))
+                self.assertTrue(any(a<=lo<=hi<a+n for a,n in zip([sum(lengths[:i]) for i in range(len(lengths))],lengths)))
+                used.update(range(lo,hi+1))
+            if visible>=13:
+                self.assertAlmostEqual(events[1][0]-events[0][0],1/6.5)
+                self.assertEqual(len(events),13)
+
+    def test_camera_pop_spreads_and_fades_and_relay_stays_on(self):
+        c=self.relay_config()
+        c.update(white_style="camera_drop",white_bursts=100,camera_rate=65,camera_intro_ms=2000,camera_spread=11,camera_tail_ms=275)
+        d=c["controllers"][0]
+        start=engine.camera_overlay(0,d,c,0)
+        expanding=engine.camera_overlay(.09,d,c,0)
+        self.assertEqual(len(start),1)
+        self.assertGreater(len(expanding),len(start))
+        self.assertLess(max(expanding.values()),max(start.values()))
+        self.assertFalse(engine.camera_overlay(2,d,c,0))
+        cap=int(255*c["brightness"]/100)
+        for frame in range(80):
+            t=frame/40
+            overlay=engine.camera_overlay(t,d,c,0)
+            self.assertNotIn(86,overlay)
+            self.assertLessEqual(len(overlay),3*7)
+            _,data,_=engine.render(c,10+t)[0]
+            self.assertEqual(data[-3:],bytes([255]*3))
+            self.assertLessEqual(max(data[:-3]),cap)
+            # Never send the whole living-room strip full white at the rapid local rate.
+            white=sum(data[i:i+3]==bytes([cap]*3) for i in range(0,258,3))
+            self.assertLessEqual(white,7)
+        c["white_bursts"]=0
+        self.assertEqual(engine.camera_overlay(0,d,c,0),{})
+        self.assertNotIn(bytes([cap]*3),[engine.render(c,10)[0][1][i:i+3] for i in range(0,258,3)])
+
+    def test_club_drop_starts_after_intro_and_preserves_brightness(self):
+        c=self.relay_config()
+        c["white_style"]="camera_drop"
+        c["white_scope"]="throughout"
+        c["duration"]=60
+        self.assertEqual(engine.phase(10,60,c),"Camera flashbulbs")
+        self.assertEqual(engine.phase(11.99,60,c),"Camera flashbulbs")
+        self.assertEqual(engine.phase(12,60,c),"Club drop")
+        self.assertEqual(engine.phase(25,60,c),"Prismatic chase")
+        self.assertEqual(engine.later_camera_white(2.5,60,c),0)
+        cap=int(255*c["brightness"]/100)
+        frames=[]
+        for t in (12,12.1,12.2,12.5,13,15,18):
+            data=engine.render(c,t)[0][1]
+            self.assertEqual(data[-3:],bytes([255]*3))
+            self.assertLessEqual(max(data[:-3]),cap)
+            colors=[data[i:i+3] for i in range(0,258,3)]
+            self.assertGreater(sum(max(v)!=min(v) for v in colors),70)
+            self.assertTrue(all(any(v) for v in colors))
+            frames.append(data)
+        self.assertEqual(len(set(frames)),len(frames))
+        c["drop_bpm"]=100
+        a=engine.render(c,13)[0][1]
+        c["drop_bpm"]=150
+        self.assertNotEqual(a,engine.render(c,13)[0][1])
+
+    def test_camera_style_migration_and_legacy_styles(self):
+        c=copy.deepcopy(self.c)
+        for key in ("camera_rate","camera_intro_ms","camera_spread","camera_tail_ms","drop_bpm"):
+            del c[key]
+        c["white_style"]="flashbulb"
+        updated=app.validate(c)
+        self.assertEqual(updated["white_style"],"camera_drop")
+        self.assertEqual(updated["camera_rate"],65)
+        c["white_style"]="regular"
+        self.assertEqual(app.validate(c)["white_style"],"regular")
+        updated["white_style"]="flashbulb"
+        self.assertEqual(app.validate(updated)["white_style"],"flashbulb")
+
     def test_cue_and_flashbulb_settings_validation(self):
         c=copy.deepcopy(self.c)
-        self.assertEqual(app.validate(c)["white_style"],"flashbulb")
+        self.assertEqual(app.validate(c)["white_style"],"camera_drop")
         self.assertTrue(app.validate(c)["cue_enabled"])
         for key,value in (("white_style","invalid"),("cue_enabled",1),("white_tail_ms",1001)):
             bad={**c,key:value}
@@ -494,12 +580,12 @@ class AppTests(unittest.TestCase):
                 thread.start()
                 base=f"http://127.0.0.1:{server.server_port}"
                 try:
-                    for t,phase in ((0,"One-minute warning"),(6,"Get ready"),(50,"Countdown"),(60,"Midnight fireworks"),(80,"Complete")):
+                    for t,phase in ((0,"One-minute warning"),(6,"Get ready"),(50,"Countdown"),(60,"Camera flashbulbs"),(62,"Club drop"),(80,"Complete")):
                         with urllib.request.urlopen(f"{base}/api/preview?full=1&t={t}") as response:
                             result=json.load(response)
                         self.assertEqual(result["phase"],phase)
                     with urllib.request.urlopen(base+"/api/preview?t=10") as response:
-                        self.assertEqual(json.load(response)["phase"],"Midnight fireworks")
+                        self.assertEqual(json.load(response)["phase"],"Camera flashbulbs")
                     req=urllib.request.Request(base+"/api/relay-test",data=b"{}",headers={"Content-Type":"application/json"})
                     with self.assertRaises(urllib.error.HTTPError) as rejected:
                         urllib.request.urlopen(req)

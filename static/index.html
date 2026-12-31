@@ -14,9 +14,9 @@
 <div class="section-head"><div><h3>Show preview</h3><p id="previewSummary">Pixel simulation · no commands sent</p></div><span class="pill preview-pill"><i></i> SIMULATION</span></div>
 <div class="screen"><canvas id="canvas" aria-label="Schematic animated preview of your configured roofline"></canvas><div class="overlay"><span id="phase">One-minute warning</span><strong id="previewTime">T−60s</strong></div><div class="screen-label">SCHEMATIC ROOFLINE</div></div>
 <div class="transport"><button id="play" class="primary">▶ Play</button><button id="restart" class="icon-btn" title="Restart preview" aria-label="Restart preview">↻</button><input id="scrub" type="range" min="0" max="70" step="0.05" value="0" aria-label="Preview position"><span id="elapsed" class="mono">0:00 / 1:10</span></div>
-<div class="cue-preview-actions"><button id="previewCue" type="button">Jump to 1-minute cue</button><button id="previewCountdown" type="button">Jump to final 10s</button><button id="previewMidnight" type="button">Jump to midnight</button></div>
+<div class="cue-preview-actions"><button id="previewCue" type="button">Jump to 1-minute cue</button><button id="previewCountdown" type="button">Jump to final 10s</button><button id="previewMidnight" type="button">Jump to midnight</button><button id="previewDrop" type="button">Jump to club drop</button></div>
 <div class="timeline" id="timeline" aria-label="Show phases"></div>
-<div class="legend"><span id="cueLegend"><i style="--dot:#29c5da"></i>1-minute warning / ready</span><span><i style="--dot:#f5b74e"></i>Countdown</span><span><i style="--dot:#bd69fb"></i>White bursts + fireworks</span><span><i style="--dot:#46dbe1"></i>Rainbow</span><span><i style="--dot:#4e7cf4"></i>Comets</span><span><i style="--dot:#f5d9a2"></i>Finale</span></div>
+<div class="legend"><span id="cueLegend"><i style="--dot:#29c5da"></i>1-minute warning / ready</span><span><i style="--dot:#f5b74e"></i>Countdown</span><span id="cameraLegend"><i style="--dot:#f5efe0"></i>Camera pops</span><span><i style="--dot:#bd69fb"></i><span id="openingLegend">Club drop</span></span><span><i style="--dot:#46dbe1"></i>Rainbow</span><span><i style="--dot:#4e7cf4"></i>Comets</span><span><i style="--dot:#f5d9a2"></i>Finale</span></div>
 </section>
 <aside class="card live" id="live">
 <div class="section-head"><div><h3>Live controls</h3><p>Send the show to your house</p></div><span id="jobBadge" class="pill"><i></i> Idle</span></div>
@@ -49,16 +49,26 @@
 </div>
 <h4 class="tuning-heading">One-minute warning</h4>
 <div class="settings-grid"><label>Get ready cue<select id="cue_enabled"><option value="true">Enabled · 1 minute before midnight</option><option value="false">Off · start at 10-second countdown</option></select><span class="small">Three centre-out waves, then a steady gold glow until the final countdown. No extra realtime handover.</span></label></div>
-<h4 class="tuning-heading">White flashes</h4>
+<h4 class="tuning-heading">Midnight effect</h4>
 <div class="settings-grid">
-<label>Flash style<select id="white_style"><option value="flashbulb">Press cameras · pop, pop, pop, glow</option><option value="regular">Evenly spaced · smooth pulses</option></select><span class="small">Camera bursts have a sharp attack, irregular rhythm and longer fourth tail.</span></label>
-<label>Flash strength <strong id="whiteBurstsVal">100%</strong><input id="white_bursts" type="range" min="0" max="100" step="5" value="100"><span class="small">100% uses the master brightness cap; 0% turns flashes off.</span></label>
-<label>Minimum time between flashes <strong id="whiteIntervalVal">1.25s</strong><input id="white_interval_ms" type="range" min="750" max="5000" step="250" value="1250"><span class="small">Minimum spacing (0.75s). Camera bursts add longer gaps after the fourth pop.</span></label>
-<label>Full-white hold <strong id="whiteHoldVal">250ms</strong><input id="white_hold_ms" type="range" min="100" max="400" step="50" value="250"><span class="small">How long white stays at peak before fading.</span></label>
-<label id="tailSetting">Flashbulb tail <strong id="whiteTailVal">550ms</strong><input id="white_tail_ms" type="range" min="150" max="1000" step="50" value="550"><span class="small">Lingering decay; every fourth flash has a longer tail. Shortens automatically to fit the next flash.</span></label>
-<label>Flash placement<select id="white_scope"><option value="opening">Midnight fireworks only</option><option value="opening_finale" selected>Midnight fireworks + finale</option><option value="throughout">Throughout the celebration</option></select><span class="small" id="flashCount">Synchronized across all enabled controllers.</span></label>
+<label>Flash style<select id="white_style"><option value="camera_drop">Local flashbulbs → club drop</option><option value="flashbulb">Synchronized press cameras</option><option value="regular">Evenly spaced white pulses</option></select><span class="small">Local flashes expand and fade at different positions; the drop uses fast moving colour.</span></label>
+<label>White strength <strong id="whiteBurstsVal">100%</strong><input id="white_bursts" type="range" min="0" max="100" step="5" value="100"><span class="small">Relative to the master LED brightness cap. 0% disables white bursts.</span></label>
 </div>
-<p class="small tuning-note">White flashes can be uncomfortable or unsafe for photosensitive viewers. Test at conservative brightness.</p>
+<div class="settings-grid" id="cameraSettings">
+<label>Camera pop rate <strong id="cameraRateVal">6.5 / sec</strong><input id="camera_rate" type="range" min="30" max="70" step="5" value="65"><span class="small">Different small groups, not a full-strip strobe.</span></label>
+<label>Flashbulb opening length <strong id="cameraIntroVal">2s</strong><input id="camera_intro_ms" type="range" min="1000" max="3000" step="250" value="2000"></label>
+<label>Burst spread <strong id="cameraSpreadVal">11 pixels</strong><input id="camera_spread" type="range" min="3" max="15" value="11"><span class="small">Maximum width per pop; automatically smaller on short strips.</span></label>
+<label>Local burst tail <strong id="cameraTailVal">275ms</strong><input id="camera_tail_ms" type="range" min="150" max="400" step="25" value="275"><span class="small">Quick expansion followed by a glowing fade.</span></label>
+<label>Club drop rhythm <strong id="dropBpmVal">128 BPM</strong><input id="drop_bpm" type="range" min="100" max="150" step="2" value="128"><span class="small">Visual beat timing only; no music sync.</span></label>
+</div>
+<h4 class="tuning-heading" id="accentHeading">Later white accents</h4>
+<div class="settings-grid">
+<label>Flash placement<select id="white_scope"><option value="opening">Opening only</option><option value="opening_finale" selected>Opening + finale</option><option value="throughout">Throughout the celebration</option></select><span class="small" id="flashCount">Local camera pops, then a club drop.</span></label>
+<label id="intervalSetting">Minimum time between synchronized flashes <strong id="whiteIntervalVal">1.25s</strong><input id="white_interval_ms" type="range" min="750" max="5000" step="250" value="1250"><span class="small">Separate from the local pop rate; minimum full-strip spacing is 0.75s.</span></label>
+<label id="holdSetting">Full-white hold <strong id="whiteHoldVal">250ms</strong><input id="white_hold_ms" type="range" min="100" max="400" step="50" value="250"><span class="small">How long the synchronized white accent stays at peak.</span></label>
+<label id="tailSetting">Synchronized flash tail <strong id="whiteTailVal">550ms</strong><input id="white_tail_ms" type="range" min="150" max="1000" step="50" value="550"><span class="small">Longer fourth decay; automatically fits the next flash.</span></label>
+</div>
+<p class="small tuning-note">Rapid local flashes and moving lights can still trigger photosensitive reactions. Avoid exposing sensitive viewers and use conservative brightness; set white strength to 0% to disable the white pops.</p>
 <h4 class="tuning-heading">Colour animation</h4>
 <div class="settings-grid">
 <label>Animation speed <strong id="motionSpeedVal">125%</strong><input id="motion_speed" type="range" min="50" max="200" step="5" value="125"><span class="small">Changes movement, not countdown or flash timing.</span></label>

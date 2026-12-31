@@ -73,6 +73,10 @@ def validate(raw):
     if c["white_scope"] not in WHITE_SCOPES:
         raise ValueError("Invalid white flash placement.")
     c["white_style"]=raw.get("white_style",TUNING_DEFAULTS["white_style"])
+    # Upgrade the previous default press-camera mode once; preserve explicit
+    # legacy style selections after the new controls have been saved.
+    if "camera_rate" not in raw and c["white_style"]=="flashbulb":
+        c["white_style"]="camera_drop"
     if c["white_style"] not in WHITE_STYLES:
         raise ValueError("Invalid white flash style.")
     c["cue_enabled"]=raw.get("cue_enabled",TUNING_DEFAULTS["cue_enabled"])
@@ -542,7 +546,7 @@ def worker(c,source,start_at=None):
                 elapsed=time.monotonic()-base
                 if elapsed>=total: break
                 t=show_time(c,elapsed)
-                current_phase=phase(t,c["duration"])
+                current_phase=phase(t,c["duration"],c)
                 report=current_phase!=last_phase or elapsed-last_report>=5
                 frames=render(c,t)
                 for d,data,_ in frames:
@@ -638,7 +642,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0<=t<=limit: raise ValueError("Invalid preview time.")
                 clock=show_time(c,t) if full else t
                 rows=[r for _,_,runs in render(c,clock) for r in runs]
-                return self.reply({"rows":rows,"phase":phase(clock,c["duration"]),"time":t})
+                return self.reply({"rows":rows,"phase":phase(clock,c["duration"],c),"time":t})
             files={"/":("index.html","text/html; charset=utf-8"),"/app.js":("app.js","text/javascript; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8"),
                    "/fonts/handbook-display.ttf":("fonts/handbook-display.ttf","font/ttf"),
                    "/fonts/handbook-regular.ttf":("fonts/handbook-regular.ttf","font/ttf"),

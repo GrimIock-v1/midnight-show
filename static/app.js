@@ -9,12 +9,23 @@ function toast(message,error=false){clearTimeout(toastTimer);$("toast").textCont
 async function api(path,body){const r=await fetch(path,body===undefined?{cache:"no-store"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw Error(j.error||"Request failed");return j}
 function el(tag,props={},children=[]){const node=document.createElement(tag);for(const [k,v] of Object.entries(props)){if(k==="class")node.className=v;else if(k==="text")node.textContent=v;else if(k.startsWith("on"))node.addEventListener(k.slice(2),v);else if(k==="disabled"||k==="checked")node[k]=v;else node.setAttribute(k,v)}for(const child of children)node.append(child);return node}
 function label(title,input){return el("label",{},[el("span",{text:title}),input])}
-const numericFields=["brightness","white_bursts","duration","fps","white_interval_ms","white_hold_ms","white_tail_ms","motion_speed","color_energy"];
+const numericFields=["brightness","white_bursts","duration","fps","white_interval_ms","white_hold_ms","white_tail_ms","camera_rate","camera_intro_ms","camera_spread","camera_tail_ms","drop_bpm","motion_speed","color_energy"];
 function setDirty(){dirty=true;$("checkResults").replaceChildren();$("dirty").hidden=false;$("saveStatus").textContent=$("tuningStatus").textContent="Save to update the preview and live output.";buttons()}
 function setPill(id,text,kind=""){const n=$(id);n.className="pill "+kind;n.replaceChildren(el("i"),document.createTextNode(text))}
 function fmtTime(seconds){const n=Math.max(0,Math.floor(seconds));return Math.floor(n/60)+":"+String(n%60).padStart(2,"0")}
 function renderForm(){for(const key of [...numericFields,"white_scope","white_style","cue_enabled","target","timezone"])$(key).value=draft[key];updateValues();renderControllers();suggestNetwork();buttons()}
-function updateValues(){$("brightnessVal").textContent=draft.brightness+"%";$("whiteBurstsVal").textContent=draft.white_bursts+"%";$("durationVal").textContent=draft.duration+"s";$("fpsVal").textContent=draft.fps+" FPS";$("whiteIntervalVal").textContent=draft.white_interval_ms/1000+"s";$("whiteHoldVal").textContent=draft.white_hold_ms+"ms";$("whiteTailVal").textContent=draft.white_tail_ms+"ms";$("tailSetting").hidden=draft.white_style!=="flashbulb";$("motionSpeedVal").textContent=draft.motion_speed+"%";$("colorEnergyVal").textContent=draft.color_energy+"%";
+function updateValues(){$("brightnessVal").textContent=draft.brightness+"%";$("whiteBurstsVal").textContent=draft.white_bursts+"%";$("durationVal").textContent=draft.duration+"s";$("fpsVal").textContent=draft.fps+" FPS";$("whiteIntervalVal").textContent=draft.white_interval_ms/1000+"s";$("whiteHoldVal").textContent=draft.white_hold_ms+"ms";$("whiteTailVal").textContent=draft.white_tail_ms+"ms";$("cameraRateVal").textContent=draft.camera_rate/10+" / sec";$("cameraIntroVal").textContent=draft.camera_intro_ms/1000+"s";$("cameraSpreadVal").textContent=draft.camera_spread+" pixels";$("cameraTailVal").textContent=draft.camera_tail_ms+"ms";$("dropBpmVal").textContent=draft.drop_bpm+" BPM";$("motionSpeedVal").textContent=draft.motion_speed+"%";$("colorEnergyVal").textContent=draft.color_energy+"%";
+ const camera=draft.white_style==="camera_drop",later=!camera||draft.white_scope!=="opening";
+ $("cameraSettings").hidden=!camera;$("accentHeading").hidden=!camera;
+ $("intervalSetting").hidden=!later;$("holdSetting").hidden=!later;
+ $("tailSetting").hidden=!later||draft.white_style==="regular";
+ const labels=camera?["Intro only · no later white accents","Intro + golden finale","Intro + chases, comets and finale"]:["Midnight fireworks only","Midnight fireworks + finale","Throughout the celebration"];
+ Array.from($("white_scope").options).forEach((option,i)=>option.textContent=labels[i]);
+ if(camera){
+  const count=Math.ceil(draft.camera_rate/10*draft.camera_intro_ms/1000-1e-9);
+  $("flashCount").textContent=draft.white_bursts?("Up to "+count+" local pops per controller, then the club drop. Small strips use fewer."):"White bursts disabled; colour drop remains.";
+  return;
+ }
  const d=draft.duration,interval=draft.white_interval_ms/1000,hold=draft.white_hold_ms/1000,release=Math.min(.42,Math.max(.05,interval-hold-.14-.08));
  const windows=draft.white_scope==="throughout"?[[0,d*.96]]:draft.white_scope==="opening_finale"?[[0,d*.23],[d*.74,d*.96]]:[[0,d*.23]];
  let count=0;
@@ -159,10 +170,10 @@ $("check").onclick=async()=>{
  catch(e){$("checkResults").textContent=e.message;toast(e.message,true)}
  finally{actionBusy=false;buttons()}
 };
-$("run").onclick=async()=>{if(await ask("Test the show on your house?","This sends "+(cfg.cue_enabled?"the one-minute warning, ready glow, final countdown":"the 10-second countdown")+" and "+cfg.duration+"-second celebration to every enabled WLED controller, with white bursts "+(cfg.white_bursts?"enabled":"off")+". Stop at any time.","Start live test")){try{await action("/api/run",{})}catch{}}};
+$("run").onclick=async()=>{if(await ask("Test the show on your house?","This sends "+(cfg.cue_enabled?"the one-minute warning, ready glow, final countdown":"the 10-second countdown")+" and "+cfg.duration+"-second celebration to every enabled WLED controller, with white bursts "+(cfg.white_bursts?"enabled":"off")+". Rapid flashes can affect photosensitive viewers. Keep brightness conservative and stop at any time.","Start live test")){try{await action("/api/run",{})}catch{}}};
 $("stop").onclick=()=>action("/api/stop",{}).catch(()=>{});
 $("arm").onclick=async()=>{if(cfg.armed){try{await action("/api/disarm",{});toast("Schedule disarmed.")}catch{};return}
- if(await ask("Arm the scheduled show?","Real lights will start automatically "+lead()+" seconds before "+cfg.target.replace("T"," ")+" ("+cfg.timezone+"). Confirm that all enabled controllers and LED power supplies are already on normally and realtime settings are configured.","Arm schedule")){try{await action("/api/arm",{});toast("Schedule armed. You can close this page.")}catch{}}
+ if(await ask("Arm the scheduled show?","Real lights will start automatically "+lead()+" seconds before "+cfg.target.replace("T"," ")+" ("+cfg.timezone+"). Confirm that all enabled controllers and LED power supplies are already on normally and realtime settings are configured. Rapid flashes can affect photosensitive viewers.","Arm schedule")){try{await action("/api/arm",{});toast("Schedule armed. You can close this page.")}catch{}}
 };
 function updateClock(){if(!status)return;const now=Date.now()+serverSkew;
  try{$("clock").textContent=new Date(now+status.local_offset*1000).toISOString().slice(11,19);$("clockLabel").textContent=cfg.timezone.replaceAll("_"," ").split("/").pop().toUpperCase()+" TIME"}catch{}
@@ -201,17 +212,18 @@ $("copyLogs").onclick=async()=>{
 setInterval(refreshLogs,1500);
 function lead(){return cfg?.cue_enabled?60:10}
 function total(){return lead()+(cfg?.duration??60)}
-function updateTimeline(){const timeline=$("timeline");timeline.replaceChildren(...[(cfg.cue_enabled?[6,"#29c5da"]:null),(cfg.cue_enabled?[44,"#a38545"]:null),[10,"#f5b74e"],[cfg.duration*.23,"#bd69fb"],[cfg.duration*.25,"#46dbe1"],[cfg.duration*.26,"#4e7cf4"],[cfg.duration*.26,"#f5d9a2"]].filter(Boolean).map(([n,c])=>{const a=el("div");a.style.flex=n;a.style.background=c;return a}));$("scrub").max=total();$("cueLegend").hidden=!cfg.cue_enabled;$("previewCue").hidden=!cfg.cue_enabled;$("scheduleLead").textContent=cfg.cue_enabled?"One-minute warning starts 60 seconds earlier":"Countdown starts 10 seconds earlier";const dev=cfg.controllers.filter(d=>d.enabled),count=dev.reduce((s,d)=>s+d.runs.reduce((a,r)=>a+r.count,0),0);const relayCount=dev.reduce((s,d)=>s+(d.relay_pixels||[]).length,0);$("previewSummary").textContent=(count-relayCount)+" LED pixels"+(relayCount?" + "+relayCount+" relay":"")+" · "+dev.length+" controller"+(dev.length!==1?"s":"")+" · no commands sent"}
+function updateTimeline(){const timeline=$("timeline"),camera=cfg.white_style==="camera_drop",intro=camera?cfg.camera_intro_ms/1000:0;timeline.replaceChildren(...[(cfg.cue_enabled?[6,"#29c5da"]:null),(cfg.cue_enabled?[44,"#a38545"]:null),[10,"#f5b74e"],(camera?[intro,"#f5efe0"]:null),[cfg.duration*.23-intro,"#bd69fb"],[cfg.duration*.25,"#46dbe1"],[cfg.duration*.26,"#4e7cf4"],[cfg.duration*.26,"#f5d9a2"]].filter(Boolean).map(([n,c])=>{const a=el("div");a.style.flex=n;a.style.background=c;return a}));$("scrub").max=total();$("previewDrop").hidden=!camera;$("cameraLegend").hidden=!camera;$("openingLegend").textContent=camera?"Club drop":"White bursts + fireworks";$("cueLegend").hidden=!cfg.cue_enabled;$("previewCue").hidden=!cfg.cue_enabled;$("scheduleLead").textContent=cfg.cue_enabled?"One-minute warning starts 60 seconds earlier":"Countdown starts 10 seconds earlier";const dev=cfg.controllers.filter(d=>d.enabled),count=dev.reduce((s,d)=>s+d.runs.reduce((a,r)=>a+r.count,0),0);const relayCount=dev.reduce((s,d)=>s+(d.relay_pixels||[]).length,0);$("previewSummary").textContent=(count-relayCount)+" LED pixels"+(relayCount?" + "+relayCount+" relay":"")+" · "+dev.length+" controller"+(dev.length!==1?"s":"")+" · no commands sent"}
 $("play").onclick=()=>{if(previewT>=total())previewT=0;playing=!playing;$("play").textContent=playing?"❚❚ Pause":"▶ Play";lastTick=performance.now();requestFrame(true)};
 function jump(t,play=false){previewT=t;if(play){playing=true;$("play").textContent="❚❚ Pause"}lastTick=performance.now();requestFrame(true)}
 $("restart").onclick=()=>jump(0);
 $("previewCue").onclick=()=>jump(0,true);
 $("previewCountdown").onclick=()=>jump(lead()-10,true);
 $("previewMidnight").onclick=()=>jump(lead(),true);
+$("previewDrop").onclick=()=>jump(lead()+cfg.camera_intro_ms/1000,true);
 $("scrub").oninput=()=>{previewT=Number($("scrub").value);lastTick=performance.now();requestFrame(true)};
 function previewLabels(){$("scrub").value=previewT;$("elapsed").textContent=fmtTime(previewT)+" / "+fmtTime(total());$("previewTime").textContent=previewT<lead()?"T−"+String(Math.ceil(lead()-previewT)).padStart(2,"0")+"s":"T+"+fmtTime(previewT-lead())}
 async function requestFrame(force=false){if(!cfg)return;previewLabels();if(inFlight){if(force)pendingFrame=true;return;}inFlight=true;lastFetch=performance.now();try{latestFrame=await api("/api/preview?full=1&t="+previewT.toFixed(3));$("phase").textContent=latestFrame.phase;draw(latestFrame)}catch(e){$("phase").textContent="Preview unavailable"}finally{inFlight=false;if(pendingFrame){pendingFrame=false;requestFrame(true)}}}
-function animate(now){if(playing){previewT=Math.min(total(),previewT+Math.max(0,(now-lastTick)/1000));previewLabels();if(now-lastFetch>65)requestFrame();if(previewT>=total()){playing=false;$("play").textContent="▶ Play";requestFrame(true)}}lastTick=now;requestAnimationFrame(animate)}
+function animate(now){if(playing){previewT=Math.min(total(),previewT+Math.max(0,(now-lastTick)/1000));previewLabels();const camera=cfg?.white_style==="camera_drop"&&previewT>=lead()&&previewT<lead()+cfg.camera_intro_ms/1000;if(now-lastFetch>(camera?Math.max(33,1000/cfg.fps):65))requestFrame();if(previewT>=total()){playing=false;$("play").textContent="▶ Play";requestFrame(true)}}lastTick=now;requestAnimationFrame(animate)}
 const canvas=$("canvas"),ctx=canvas.getContext("2d");
 function draw(frame){
  const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;const dpr=Math.min(devicePixelRatio||1,2);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);

@@ -20,16 +20,23 @@ FLASHBULB_GAPS = (1.0,1.0,1.25,2.0)
 # Shared defaults for newly created and older saved configurations.
 TUNING_DEFAULTS = {
     "white_bursts": 100, "white_interval_ms": 1250, "white_hold_ms": 250,
-    "white_scope": "opening_finale", "white_style": "flashbulb", "white_tail_ms": 550,
+    "white_scope": "opening_finale", "white_style": "camera_drop", "white_tail_ms": 550,
+    "camera_rate": 65, "camera_intro_ms": 2000, "camera_spread": 11,
+    "camera_tail_ms": 275, "drop_bpm": 128,
     "cue_enabled": True, "motion_speed": 125, "color_energy": 110,
 }
-WHITE_STYLES = ("flashbulb", "regular")
+WHITE_STYLES = ("camera_drop", "flashbulb", "regular")
 WHITE_SCOPES = ("opening", "opening_finale", "throughout")
 TUNING_RANGES = {
     "white_bursts": (0, 100, "White flash strength"),
     "white_interval_ms": (WHITE_MIN_INTERVAL_MS, 5000, "White flash interval (ms)"),
     "white_hold_ms": (100, 400, "White flash hold (ms)"),
     "white_tail_ms": (150, 1000, "Flashbulb tail (ms)"),
+    "camera_rate": (30, 70, "Localized pops per second (tenths)"),
+    "camera_intro_ms": (1000, 3000, "Camera opening duration (ms)"),
+    "camera_spread": (3, 15, "Camera burst width (pixels)"),
+    "camera_tail_ms": (150, 400, "Camera burst tail (ms)"),
+    "drop_bpm": (100, 150, "Club rhythm BPM"),
     "motion_speed": (50, 200, "Color animation speed"),
     "color_energy": (50, 150, "Color intensity"),
 }
@@ -50,13 +57,16 @@ def show_time(config,elapsed):
     """Translate elapsed stream/preview time to the original countdown clock."""
     return elapsed-lead_seconds(config)+COUNTDOWN
 
-def phase(t, duration):
+def phase(t, duration, config=None):
     if t < 0:
         return "One-minute warning" if t < -(CUE_LEAD-COUNTDOWN-CUE_DURATION) else "Get ready"
     if t < COUNTDOWN:
         return "Countdown"
     p = (t-COUNTDOWN)/duration
-    if p < .23: return "Midnight fireworks"
+    if p < .23:
+        if config and config.get("white_style",TUNING_DEFAULTS["white_style"])=="camera_drop":
+            return "Camera flashbulbs" if t-COUNTDOWN<config.get("camera_intro_ms",2000)/1000 else "Club drop"
+        return "Midnight fireworks"
     if p < .48: return "Prismatic chase"
     if p < .74: return "Comet storm"
     if p < .96: return "Golden finale"
@@ -151,6 +161,91 @@ def flashbulb_mix(s,duration,interval_ms,hold_ms,tail_ms,scope):
             return (1-(age-hold)/tail)**2
     return 0
 
+@lru_cache(maxsize=128)
+def camera_events(lengths,excluded,rate_tenths,intro_ms,spread,device_number):
+    """One burst per spatial cell. Each cell is used once in the opening.
+    Layout is deterministic, has no recurring hot spots, and respects output boundaries.
+    """
+    total=sum(lengths)
+    blocked=set(excluded)
+    visible=[i for i in range(total) if i not in blocked]
+    duration=intro_ms/1000
+    nominal=math.ceil(rate_tenths/10*duration-1e-9)
+    n=min(nominal,len(visible))
+    if not n: return ()
+    # Keep a burst small even on short strips; cells are disjoint.
+    width=min(spread,max(1,int(len(visible)*.09)))
+    bounds=[]
+    start=0
+    for length in lengths:
+        bounds.append((start,start+length-1))
+        start+=length
+    step=max(1,int(n*.38))
+    while math.gcd(step,n)!=1: step-=1
+    events=[]
+    for k in range(n):
+        cell=(k*step+n//2+device_number*3)%n
+        a,b=cell*len(visible)//n,(cell+1)*len(visible)//n
+        first,last=visible[a],visible[b-1]
+        center=visible[(a+b-1)//2]
+        run_start,run_end=next(pair for pair in bounds if pair[0]<=center<=pair[1])
+        lo=max(first,run_start,center-(width-1)//2)
+        hi=min(last,run_end,center+width//2)
+        events.append((k*10/rate_tenths if n==nominal else k*duration/n,center,lo,hi))
+    return tuple(events)
+
+def camera_overlay(s,controller,tuning,device_number):
+    duration=tuning["camera_intro_ms"]/1000
+    if not 0<=s<duration or not tuning["white_bursts"]: return {}
+    excluded=tuple(sorted(set(controller["hidden"])|set(controller.get("relay_pixels",[]))))
+    events=camera_events(tuple(r["count"] for r in controller["runs"]),excluded,
+                         tuning["camera_rate"],tuning["camera_intro_ms"],tuning["camera_spread"],device_number)
+    tail=tuning["camera_tail_ms"]/1000
+    result={}
+    blocked=set(excluded)
+    for start,center,lo,hi in events:
+        life=min(tail,duration-start)
+        age=s-start
+        if not 0<=age<life: continue
+        f=age/life
+        # One very bright core, spreading out across the cell with a soft tail.
+        span=max(center-lo,hi-center)
+        radius=.5+(span+.3)*smoothstep(f/.54)
+        strength=(1-f)**1.2
+        for i in range(lo,hi+1):
+            if i in blocked: continue
+            weight=clamp(radius-abs(i-center)+.5)
+            if weight>0:
+                result[i]=strength*weight
+    return result
+
+def club_color(s,x,row,motion_speed,bpm):
+    """Beat-like moving colour, not a blank/all-white strobe."""
+    beat=s*bpm/60
+    # A rounded bass hit, never a global off/on blink.
+    frac=beat%1
+    kick=(.5+.5*math.cos(2*math.pi*frac))**2
+    direction=1 if row%2==0 else -1
+    travel=beat*.48*motion_speed/100*direction
+    rainbow=hsv(x*.9-travel*.18+row*.21,.94)
+    neon=hsv(x*1.1+travel*.32+row*.27+.32,.96)
+    # Wide overlapping saturated bands run in opposite directions.
+    beam=(.5+.5*math.sin(2*math.pi*(x*2.1-travel+row*.19)))**2
+    counter=(.5+.5*math.sin(2*math.pi*(x*1.65+travel*.72+row*.31)))**4
+    edge=pulse(abs(x-.5),frac*.58,.055)*((1-frac)**.5)
+    return blend((rainbow,.36+.35*beam+.16*kick),
+                 (neon,.65*counter+.29*edge),
+                 ((100,220,255),.11*edge))
+
+def later_camera_white(s,duration,tuning):
+    # Local camera mode never overlays full-strip pulses on top of the opening
+    # or beat drop. Retain the existing slow white accents in selected later phases.
+    scope=tuning["white_scope"]
+    if scope=="opening" or s<duration*(.74 if scope=="opening_finale" else .23):
+        return 0
+    return flashbulb_mix(s,duration,tuning["white_interval_ms"],tuning["white_hold_ms"],
+                        tuning["white_tail_ms"],scope)
+
 def cue_color(t,x):
     elapsed=t+CUE_LEAD-COUNTDOWN
     if elapsed>=CUE_DURATION: return tuple(v*.22 for v in GOLD)
@@ -233,14 +328,24 @@ def render(config,t):
     scale=config["brightness"]/100
     tuning={**TUNING_DEFAULTS,**config}
     duration=config["duration"]
-    if tuning["white_style"]=="flashbulb":
+    camera_mode=tuning["white_style"]=="camera_drop"
+    s=t-COUNTDOWN
+    camera_intro=tuning["camera_intro_ms"]/1000
+    local_opening=camera_mode and 0<=s<camera_intro
+    club_drop=camera_mode and camera_intro<=s<duration*.23
+    if camera_mode:
+        white=later_camera_white(s,duration,tuning)
+    elif tuning["white_style"]=="flashbulb":
         white=flashbulb_mix(t-COUNTDOWN,duration,tuning["white_interval_ms"],tuning["white_hold_ms"],tuning["white_tail_ms"],tuning["white_scope"])
     else:
         white=white_burst_mix(t-COUNTDOWN,duration,tuning["white_interval_ms"],tuning["white_hold_ms"],tuning["white_scope"])
     white*=clamp(tuning["white_bursts"]/100)
     energy=tuning["color_energy"]/100 if t>=COUNTDOWN else 1
+    device_number=0
     for controller in config["controllers"]:
         if not controller["enabled"]: continue
+        overlay=camera_overlay(s,controller,tuning,device_number) if local_opening else {}
+        device_number+=1
         data=bytearray()
         runs=[]
         hidden=set(controller["hidden"])
@@ -256,10 +361,15 @@ def render(config,t):
                     continue
                 if start+i in hidden:
                     color=(0,0,0)
+                elif local_opening:
+                    # Dim coloured background makes small camera flashes visible.
+                    base=hsv(x*.18+.58+row*.11,.87,.16)
+                    mix=overlay.get(start+i,0)*tuning["white_bursts"]/100
+                    color=tuple(min(255,c*energy)*(1-mix)+255*mix for c in base)
                 elif white>=1:
                     color=WHITE
                 else:
-                    base=color_at(t,duration,x,row,tuning["motion_speed"])
+                    base=club_color(s-camera_intro,x,row,tuning["motion_speed"],tuning["drop_bpm"]) if club_drop else color_at(t,duration,x,row,tuning["motion_speed"])
                     color=tuple(min(255,c*energy)*(1-white)+255*white for c in base)
                 data.extend(int(max(0,min(255,v*scale))) for v in color)
             # Preview visually left-to-right, regardless of data transmission direction.
