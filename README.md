@@ -1,0 +1,109 @@
+# Midnight Show for WLED
+
+A dependency-free Python 3.12 web app that previews and streams a custom New Year's show over DDP (UDP 4048). No WLED firmware modification, MQTT, music files, or external Internet service is required at runtime.
+
+## Install on Unraid from source
+
+1. Extract this ZIP into a directory with the project files, for example `/mnt/user/appdata/midnight-show-source`. Ensure the Dockerfile and compose.yaml are in that directory.
+2. Open the Unraid terminal and run:
+
+   ```sh
+   cd /mnt/user/appdata/midnight-show-source
+   docker compose up -d --build
+   ```
+
+   If Unraid doesn't have the Compose plugin, build and run using standard Docker instead (do not run both):
+
+   ```sh
+   cd /mnt/user/appdata/midnight-show-source
+   docker build -t midnight-show:local .
+   mkdir -p /mnt/user/appdata/midnight-show
+   docker run -d --name midnight-show --restart unless-stopped \
+     -p 8099:8099 -e TZ=America/Vancouver \
+     -v /mnt/user/appdata/midnight-show:/data midnight-show:local
+   ```
+
+3. Open the web interface on your Unraid server at port 8099.
+4. Enter your Digi-Quad's IP. The defaults are 188 lower roof pixels and 196 upper roof pixels, in that order, totaling 384. Verify against WLED's logical count. Enable the optional Digi-Uno, enter its IP, and replace its placeholder 50 pixels with the actual count. Add other WLED controllers (including Dig-Next-2) using Add controller; set the real LED count and ensure powered outputs are enabled. Add runs as needed. Enter optional hidden logical pixel indexes only if appropriate for your current LED map.
+5. Save settings, click **Check connections**, preview the show, then perform a real-light test while watching the house.
+
+The Docker image build requires access to Docker Hub for `python:3.12-slim` unless it is already cached. Port 8099 is a chosen default; change the host mapping if another service uses it.
+
+## Install or update from GitHub Container Registry (GHCR)
+
+The GitHub Actions workflow builds the Docker image, runs the unit tests and performs an HTTP health smoke test. A successful build on main publishes:
+
+- `ghcr.io/grimiock-v1/midnight-show:latest`
+- `ghcr.io/grimiock-v1/midnight-show:sha-<commit>` (immutable-by-convention build tag)
+
+For a **private** package, authenticate on Unraid using a GitHub classic personal access token with only the required `read:packages` scope. Enter the token when Docker prompts; do not put the token in the terminal command or template.
+
+```sh
+docker login ghcr.io -u YOUR_GITHUB_USERNAME
+```
+
+If the package has deliberately been made public, the pull does not require login.
+
+Copy `unraid/my-midnight-show.xml` into `/boot/config/plugins/dockerMan/templates-user/` on Unraid, then choose it from Docker > Add Container. The port is 8099 and settings persist under `/mnt/user/appdata/midnight-show`. The local-build template is also provided separately at `unraid/my-midnight-show-local.xml`; if installing that version, copy it under the name `my-midnight-show.xml` and build the local image first.
+
+If a local version is already installed, back up the appdata and edit the existing container's repository to the GHCR image instead of creating a second container with the same name/port. The Docker tab can check for new images after the first published build. Avoid updating or restarting while an armed or running show is imminent.
+
+The registry image is private by default; visibility can be adjusted independently from the source repository. Never commit controller addresses, appdata/config.json, or registry credentials.
+
+## WLED configuration and electrical precautions
+
+- Keep the controllers and pixels powered, including any relay-controlled supply, throughout the countdown and celebration. An unpowered controller cannot receive DDP.
+- In WLED **Config > Sync Interfaces**, confirm direct/realtime LED input is enabled, realtime timeout is finite (e.g. 2,500 ms, not 65,000), offset is zero and main-segment-only is off. Make sure live data override is off. Exact labels vary by firmware.
+- Stop other live DDP/E1.31/Art-Net senders such as xLights or LEDFX; the app refuses to start if WLED reports an active realtime stream. If your Digi-Quad controls a Digi-Uno through another active network pixel stream, temporarily stop that stream before sending separately to each device. Ordinary WLED sync notifications are distinct, but test for interference.
+- Disable or move your usual midnight off timer for New Year's Eve if it interrupts the show, especially if it cuts relay power. Set the normal behavior to resume after the show.
+- Preserve WLED's electrical current limits and keep the app brightness conservative. Software RGB scaling is not a measurement or replacement for fuses/wiring/power supplies. The default is 35%. Leave Force max brightness off if you want WLED's normal brightness to remain an additional cap. The preview is indicative, not a calibrated representation of real LED output.
+- The controller check verifies exact logical LED count via HTTP; a successful check does not prove UDP reception. The manual test confirms actual output and run direction.
+- The app sends DDP only: no saved presets, API brightness values, LED mappings, or WLED configuration are edited. Stopping the stream lets WLED exit realtime mode after its configured timeout and resume its own state/timers. Allow that timeout after a stop; the app does not switch off your lights or force a specific preset.
+- The animations use moving, localized effects, not rapid all-house white strobes. Still be considerate of nearby homes and photosensitive viewers.
+
+## Midnight schedule
+
+The timezone defaults to **America/Vancouver** and the date defaults to January 1 of the next year when the config is first created. Verify the date and local time shown in the UI. BC uses permanent UTC−07:00 following its March 2026 change; the app explicitly handles that timezone even if a container or browser has older timezone data.
+
+- Celebration starts at the chosen local date and time, normally Jan 1 00:00.
+- The countdown starts ten seconds earlier; controllers are checked shortly before that.
+- Click **Save settings**, then **Arm midnight show**. You can close the web page.
+- The host must remain running with correct system time. The scheduler is one-shot; it disarms before sending to avoid replaying after a restart. If missed, it disarms instead of surprising you later. A failed controller check cancels the whole show; fix the problem and arm again.
+- Test in advance. For a short scheduled rehearsal, choose a time a minute or two in the future; afterward change the date back to January 1 and re-arm.
+
+## What the show does
+
+10-second gold countdown, multicolored fireworks, opposing prismatic chases, comet trails, gold/silver finale and fade. Celebration length is adjustable from 20–180 seconds, stream FPS from 10–40, and RGB brightness from 1–100%. Per-controller runs concatenate in the declared pixel order. Run reverse changes direction; hidden pixels are sent black. The optional roof drawing is schematic, not derived from a house photo.
+
+Preview and live streaming share the same Python animation engine. The preview never sends any DDP.
+
+## Troubleshooting
+
+```sh
+docker logs -f midnight-show
+docker inspect --format '{{.State.Health.Status}}' midnight-show
+```
+
+If connections fail, open the controller's IP from your LAN. Ensure Docker's bridge network can route to the WLED devices, no VLAN/client isolation blocks them, and UDP 4048 is reachable. If Wi-Fi stutters, reduce FPS to 15–20. Reserve addresses in your router.
+
+This is intentionally a private LAN app without accounts. Do not port-forward it or expose it through a public reverse proxy; anyone who can access it can control the configured lights.
+
+To remove the container without deleting settings:
+
+```sh
+docker compose down
+```
+
+Or, for plain Docker: `docker rm -f midnight-show`. Configuration persists at `/mnt/user/appdata/midnight-show/config.json`.
+
+## Run locally without Docker
+
+With Python 3.12 and system timezone data installed:
+
+```sh
+CONFIG_PATH=./config.json PORT=8099 python3 app.py
+```
+
+Tests: `python3 -m unittest discover -s tests -v`.
+
+Protocol references: https://kno.wled.ge/interfaces/ddp/ and https://kno.wled.ge/features/settings/.
