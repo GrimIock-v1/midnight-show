@@ -59,7 +59,7 @@ The registry image is private by default; visibility can be adjusted independent
 - Preserve WLED's electrical current limits and keep the app brightness conservative. Software RGB scaling is not a measurement or replacement for fuses/wiring/power supplies. The default is 35%. Leave Force max brightness off if you want WLED's normal brightness to remain an additional cap. The preview is indicative, not a calibrated representation of real LED output.
 - The controller check verifies exact logical LED count via HTTP; a successful check does not prove UDP reception. The manual test confirms actual output and run direction.
 - The app sends DDP only: no saved presets, API brightness values, LED mappings, or WLED configuration are edited. Stopping the stream lets WLED exit realtime mode after its configured timeout and resume its own state/timers. Allow that timeout after a stop; the app does not switch off your lights or force a specific preset.
-- The animations use moving, localized effects, not rapid all-house white strobes. Still be considerate of nearby homes and photosensitive viewers.
+- At midnight, three synchronized RGB white bursts are spaced roughly two seconds apart, with a smooth fade into colourful fireworks. The white-burst slider is relative to the master brightness cap; set it to 0% to disable white bursts. Do not use flashing effects around photosensitive viewers; warn people nearby and test at conservative brightness. Keep WLED current limits and power supplies within their rated limits, especially during all-white output.
 
 ## Midnight schedule
 
@@ -73,7 +73,7 @@ The timezone defaults to **America/Vancouver** and the date defaults to January 
 
 ## What the show does
 
-10-second gold countdown, multicolored fireworks, opposing prismatic chases, comet trails, gold/silver finale and fade. Celebration length is adjustable from 20–180 seconds, stream FPS from 10–40, and RGB brightness from 1–100%. Per-controller runs concatenate in the declared pixel order. Run reverse changes direction; hidden pixels are sent black. The optional roof drawing is schematic, not derived from a house photo.
+10-second gold countdown, three big white bursts interleaved with multicolored fireworks, opposing prismatic chases, comet trails, gold/silver finale and fade. Celebration length is adjustable from 20–180 seconds, stream FPS from 10–40, and RGB brightness from 1–100%. Per-controller runs concatenate in the declared pixel order. Run reverse changes direction; hidden pixels are sent black. The optional roof drawing is schematic, not derived from a house photo.
 
 Preview and live streaming share the same Python animation engine. The preview never sends any DDP.
 

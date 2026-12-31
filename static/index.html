@@ -15,14 +15,14 @@
 <div class="screen"><canvas id="canvas" aria-label="Schematic animated preview of your configured roofline"></canvas><div class="overlay"><span id="phase">Countdown</span><strong id="previewTime">T−00:10</strong></div><div class="screen-label">SCHEMATIC ROOFLINE</div></div>
 <div class="transport"><button id="play" class="primary">▶ Play</button><button id="restart" class="icon-btn" title="Restart preview" aria-label="Restart preview">↻</button><input id="scrub" type="range" min="0" max="70" step="0.05" value="0" aria-label="Preview position"><span id="elapsed" class="mono">0:00 / 1:10</span></div>
 <div class="timeline" id="timeline" aria-label="Show phases"></div>
-<div class="legend"><span><i style="--dot:#f5b74e"></i>Countdown</span><span><i style="--dot:#bd69fb"></i>Fireworks</span><span><i style="--dot:#46dbe1"></i>Rainbow</span><span><i style="--dot:#4e7cf4"></i>Comets</span><span><i style="--dot:#f5d9a2"></i>Finale</span></div>
+<div class="legend"><span><i style="--dot:#f5b74e"></i>Countdown</span><span><i style="--dot:#bd69fb"></i>White bursts + fireworks</span><span><i style="--dot:#46dbe1"></i>Rainbow</span><span><i style="--dot:#4e7cf4"></i>Comets</span><span><i style="--dot:#f5d9a2"></i>Finale</span></div>
 </section>
 <aside class="card live">
 <div class="section-head"><div><h3>Live controls</h3><p>Send the show to your house</p></div><span id="jobBadge" class="pill"><i></i> Idle</span></div>
 <div id="jobMessage" class="status-box" role="status">Ready</div>
 <div id="liveProgress" class="live-progress" hidden><div id="liveProgressBar"></div></div>
 <div class="button-grid"><button id="check">Check connections</button><button id="run" class="primary">▶ Test on lights</button><button id="stop" class="danger" disabled>■ Stop show</button></div>
-<p class="small">Testing sends real pixel data to all enabled controllers. Preview does not.</p>
+<p class="small">Testing sends real pixel data to all enabled controllers, including white bursts if enabled. Preview does not.</p>
 <div id="checkResults" class="checks" aria-live="polite"></div>
 <hr>
 <div class="section-head compact"><div><h3>Schedule</h3><p>One-time automatic trigger</p></div><span id="armedBadge" class="pill"><i></i> Disarmed</span></div>
@@ -36,6 +36,7 @@
 <div class="section-head"><div><h3>Show settings</h3><p>Adjust the performance and intensity</p></div><span id="dirty" class="pill" hidden>Unsaved changes</span></div>
 <div class="settings-grid">
 <label>LED output brightness <strong id="brightnessVal">35%</strong><input id="brightness" type="range" min="1" max="100" value="35"><span class="small">Software cap; keep WLED’s current limit configured.</span></label>
+<label>Midnight white bursts <strong id="whiteBurstsVal">100%</strong><input id="white_bursts" type="range" min="0" max="100" step="5" value="100"><span class="small">Three white hits spaced about 2 sec apart. 0% disables; output is still capped by brightness.</span></label>
 <label>Celebration length <strong id="durationVal">60s</strong><input id="duration" type="range" min="20" max="180" step="5" value="60"><span class="small">Plus a 10-second countdown.</span></label>
 <label>Streaming frame rate <strong id="fpsVal">25 FPS</strong><input id="fps" type="range" min="10" max="40" step="5" value="25"><span class="small">Lower this if Wi-Fi causes stutter.</span></label>
 </div>

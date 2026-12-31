@@ -12,10 +12,10 @@ function label(title,input){return el("label",{},[el("span",{text:title}),input]
 function setDirty(){dirty=true;$("dirty").hidden=false;$("saveStatus").textContent="Save to update the preview and live output.";buttons()}
 function setPill(id,text,kind=""){const n=$(id);n.className="pill "+kind;n.replaceChildren(el("i"),document.createTextNode(text))}
 function fmtTime(seconds){const n=Math.max(0,Math.floor(seconds));return Math.floor(n/60)+":"+String(n%60).padStart(2,"0")}
-function renderForm(){for(const key of ["brightness","duration","fps","target","timezone"])$(key).value=draft[key];updateValues();renderControllers();buttons()}
-function updateValues(){$("brightnessVal").textContent=draft.brightness+"%";$("durationVal").textContent=draft.duration+"s";$("fpsVal").textContent=draft.fps+" FPS"}
+function renderForm(){for(const key of ["brightness","white_bursts","duration","fps","target","timezone"])$(key).value=draft[key];updateValues();renderControllers();buttons()}
+function updateValues(){$("brightnessVal").textContent=draft.brightness+"%";$("whiteBurstsVal").textContent=draft.white_bursts+"%";$("durationVal").textContent=draft.duration+"s";$("fpsVal").textContent=draft.fps+" FPS"}
 function updateField(obj,key,val){obj[key]=val;setDirty()}
-for(const k of ["brightness","duration","fps"]){$(k).addEventListener("input",()=>{updateField(draft,k,Number($(k).value));updateValues()})}
+for(const k of ["brightness","white_bursts","duration","fps"]){$(k).addEventListener("input",()=>{updateField(draft,k,Number($(k).value));updateValues()})}
 for(const k of ["target","timezone"]){$(k).addEventListener("input",()=>updateField(draft,k,$(k).value))}
 function renderControllers(){const list=$("controllerList");list.replaceChildren();
  draft.controllers.forEach((d,di)=>{
@@ -61,7 +61,7 @@ async function refresh(){if(statusBusy)return;statusBusy=true;try{const s=await 
 async function action(path,body,replace=false){if(actionBusy)return;actionBusy=true;buttons();try{const s=await api(path,body);applyState(s,replace);return s}catch(e){toast(e.message,true);throw e}finally{actionBusy=false;buttons()}}
 $("save").onclick=async()=>{try{await action("/api/config",draft,true);toast("Settings saved.")}catch{}};
 $("check").onclick=async()=>{if(actionBusy)return;actionBusy=true;buttons();$("checkResults").textContent="Checking controllers…";try{const r=await api("/api/check",{});$("checkResults").replaceChildren(...r.checks.map(c=>el("div",{class:"check-row"+(c.ok?" ok":"")},[el("strong",{text:c.name+" · "+c.ip}),el("p",{text:c.message})])))}catch(e){$("checkResults").textContent=e.message;toast(e.message,true)}finally{actionBusy=false;buttons()}};
-$("run").onclick=async()=>{if(await ask("Test the show on your house?","This sends the full 10-second countdown and "+cfg.duration+"-second celebration to every enabled WLED controller. Stop at any time.","Start live test")){try{await action("/api/run",{})}catch{}}};
+$("run").onclick=async()=>{if(await ask("Test the show on your house?","This sends the full 10-second countdown and "+cfg.duration+"-second celebration to every enabled WLED controller, with white bursts "+(cfg.white_bursts?"enabled":"off")+". Stop at any time.","Start live test")){try{await action("/api/run",{})}catch{}}};
 $("stop").onclick=()=>action("/api/stop",{}).catch(()=>{});
 $("arm").onclick=async()=>{if(cfg.armed){try{await action("/api/disarm",{});toast("Schedule disarmed.")}catch{};return}
  if(await ask("Arm the scheduled show?","Real lights will start automatically 10 seconds before "+cfg.target.replace("T"," ")+" ("+cfg.timezone+"). Confirm that both controllers have power and their realtime settings are configured.","Arm schedule")){try{await action("/api/arm",{});toast("Schedule armed. You can close this page.")}catch{}}

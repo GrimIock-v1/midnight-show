@@ -27,6 +27,35 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(len(bytes.fromhex(runs[0]["rgb"])),188*3)
         self.assertEqual(engine.render(self.c,70)[0][1],bytes(384*3))
 
+    def test_white_bursts_sync_cap_hidden_and_disable(self):
+        self.c["controllers"][0]["hidden"]=[67,258]
+        self.c["controllers"][1]["enabled"]=True
+        self.c["controllers"][1]["hidden"]=[3]
+        white=bytes([int(255*.35)])*3
+        for peak in engine.WHITE_BURST_TIMES:
+            for controller,data,runs in engine.render(self.c,engine.COUNTDOWN+peak+.08):
+                for index in range(len(data)//3):
+                    expected=bytes(3) if index in controller["hidden"] else white
+                    self.assertEqual(data[index*3:index*3+3],expected)
+        # In the gaps and when disabled, there is a real colour pattern, not white.
+        for t in (engine.COUNTDOWN+1.1,engine.COUNTDOWN+2.95):
+            self.assertGreater(len(set(engine.render(self.c,t)[0][1])),5)
+        self.c["white_bursts"]=0
+        d=engine.render(self.c,engine.COUNTDOWN+.08)[0][1]
+        self.assertGreater(len(set(d)),5)
+        self.assertLessEqual(max(d),int(255*.35))
+
+    def test_white_burst_spacing_and_fade(self):
+        values=[engine.white_burst_mix(n/40) for n in range(5*40)]
+        starts=[i/40 for i,v in enumerate(values) if v>.5 and (i==0 or values[i-1]<=.5)]
+        self.assertEqual(len(starts),3)
+        self.assertTrue(all(b-a>1.7 for a,b in zip(starts,starts[1:])))
+        self.assertEqual(engine.white_burst_mix(0),1)
+        self.assertEqual(engine.white_burst_mix(5),0)
+        self.assertEqual(engine.white_burst_mix(-.01),0)
+        self.assertGreater(engine.white_burst_mix(.4),0)
+        self.assertLess(engine.white_burst_mix(.4),1)
+
     def test_hidden_and_reverse(self):
         self.c["controllers"][0]["hidden"]=[67,258]
         d=engine.render(self.c,13.3)[0][1]
@@ -69,6 +98,12 @@ class AppTests(unittest.TestCase):
         for key,value in (("brightness",101),("fps",0),("duration",10),("timezone","Bogus/TZ")):
             c=copy.deepcopy(self.c);c[key]=value
             with self.assertRaises(ValueError):app.validate(c)
+        c=copy.deepcopy(self.c);del c["white_bursts"]
+        self.assertEqual(app.validate(c)["white_bursts"],100)
+        c=copy.deepcopy(self.c);c["white_bursts"]=0
+        self.assertEqual(app.validate(c)["white_bursts"],0)
+        c["white_bursts"]=101
+        with self.assertRaises(ValueError):app.validate(c)
         c=copy.deepcopy(self.c);c["controllers"][0]["ip"]="8.8.8.8"
         with self.assertRaises(ValueError):app.validate(c)
         c=copy.deepcopy(self.c);c["controllers"][0]["ip"]=""

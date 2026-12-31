@@ -8,6 +8,11 @@ COUNTDOWN = 10
 PALETTE = [(255,49,95), (25,205,255), (255,190,24), (155,62,255), (40,255,145), (255,110,30)]
 GOLD = (255,178,42)
 SILVER = (195,225,255)
+WHITE = (255,255,255)
+WHITE_BURST_TIMES = (0.0, 1.9, 3.8)
+WHITE_BURST_HOLD = .20
+WHITE_BURST_RELEASE = .48
+WHITE_BURST_RISE = .14
 
 def clamp(v):
     return max(0.0, min(1.0, v))
@@ -36,7 +41,23 @@ def blend(*layers):
 def positions(count, reverse):
     return tuple((count-1-i if reverse else i)/max(1,count-1) for i in range(count))
 
-def color_at(t, duration, x, row):
+def smoothstep(v):
+    v=clamp(v)
+    return v*v*(3-2*v)
+
+def white_burst_mix(s):
+    """Three isolated white hits; no repeated rapid all-field strobing."""
+    if s < 0: return 0
+    for center in WHITE_BURST_TIMES:
+        age=s-center
+        if center>0 and -WHITE_BURST_RISE <= age < 0:
+            return smoothstep(1+age/WHITE_BURST_RISE)
+        if 0 <= age < WHITE_BURST_HOLD: return 1
+        if WHITE_BURST_HOLD <= age < WHITE_BURST_HOLD+WHITE_BURST_RELEASE:
+            return 1-smoothstep((age-WHITE_BURST_HOLD)/WHITE_BURST_RELEASE)
+    return 0
+
+def color_at(t, duration, x, row, white_strength=100):
     if t < COUNTDOWN:
         tick = int(max(0,t))
         f = max(0,t)-tick
@@ -49,19 +70,24 @@ def color_at(t, duration, x, row):
     p = s/duration
     if p>=1: return (0,0,0)
     if p<.23:
-        layers=[(GOLD,.045)]
-        # Expanding spatial explosions, intentionally not an all-house strobe.
+        # Saturated colour wash and overlapping, expanding bursts between white hits.
+        wash=hsv(x*.85-s*.23+row*.19,.97)
+        motion=.5+.5*math.sin(2*math.pi*(x*2+s*.78+row*.22))
+        layers=[(wash,.11+.16*motion**2),(GOLD,.025)]
         beat=int(s/.68)
         for n in range(max(0,beat-2),beat+1):
             age=s-n*.68
             center=[.5,.18,.82,.36,.68][(n+row)%5]
             radius=age*.62
             strength=clamp(1-age/1.28)
-            edge=pulse(abs(x-center),radius,.027+age*.012)
-            core=pulse(x,center,.055)*clamp(1-age*3)
-            layers.append((PALETTE[(n+row)%len(PALETTE)],strength*(.96*edge+.55*core)))
+            edge=pulse(abs(x-center),radius,.032+age*.016)
+            core=pulse(x,center,.065)*clamp(1-age*3)
+            trail=pulse(abs(x-center),max(0,radius-.085),.048)
+            layers.append((PALETTE[(n+row)%len(PALETTE)],strength*(.98*edge+.62*core+.28*trail)))
             layers.append((SILVER,.4*edge*strength))
-        return blend(*layers)
+        fireworks=blend(*layers)
+        white=white_burst_mix(s)*clamp(white_strength/100)
+        return tuple(c*(1-white)+w*white for c,w in zip(fireworks,WHITE))
     if p<.48:
         local=s-duration*.23
         direction=1 if row%2==0 else -1
@@ -105,7 +131,7 @@ def render(config,t):
             start=len(data)//3
             indexes=positions(run["count"],run["reverse"])
             for i,x in enumerate(indexes):
-                color=(0,0,0) if start+i in hidden else color_at(t,config["duration"],x,row)
+                color=(0,0,0) if start+i in hidden else color_at(t,config["duration"],x,row,config.get("white_bursts",100))
                 data.extend(int(max(0,min(255,v*scale))) for v in color)
             # Preview visually left-to-right, regardless of data transmission direction.
             raw=data[start*3:]
