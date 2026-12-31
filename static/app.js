@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const clone=x=>JSON.parse(JSON.stringify(x));
 let cfg, draft, status, dirty=false, previewT=0, playing=false, lastTick=0, lastFetch=0, inFlight=false, pendingFrame=false, latestFrame=null, serverSkew=0, toastTimer, statusBusy=false, actionBusy=false;
-let confirmResolve;
+let confirmResolve, scanDevices=[];
 $("confirm").addEventListener("close",()=>{if(confirmResolve){confirmResolve($("confirm").returnValue==="go");confirmResolve=null}});
 function ask(title,text,go){$("confirmTitle").textContent=title;$("confirmText").textContent=text;$("confirmGo").textContent=go;$("confirm").returnValue="cancel";$("confirm").showModal();return new Promise(resolve=>{confirmResolve=resolve})}
 function toast(message,error=false){clearTimeout(toastTimer);$("toast").textContent=message;$("toast").classList.toggle("error",error);$("toast").hidden=false;toastTimer=setTimeout(()=>$("toast").hidden=true,6000)}
@@ -13,17 +13,72 @@ const numericFields=["brightness","white_bursts","duration","fps","white_interva
 function setDirty(){dirty=true;$("dirty").hidden=false;$("saveStatus").textContent=$("tuningStatus").textContent="Save to update the preview and live output.";buttons()}
 function setPill(id,text,kind=""){const n=$(id);n.className="pill "+kind;n.replaceChildren(el("i"),document.createTextNode(text))}
 function fmtTime(seconds){const n=Math.max(0,Math.floor(seconds));return Math.floor(n/60)+":"+String(n%60).padStart(2,"0")}
-function renderForm(){for(const key of [...numericFields,"white_scope","target","timezone"])$(key).value=draft[key];updateValues();renderControllers();buttons()}
+function renderForm(){for(const key of [...numericFields,"white_scope","target","timezone"])$(key).value=draft[key];updateValues();renderControllers();suggestNetwork();buttons()}
 function updateValues(){$("brightnessVal").textContent=draft.brightness+"%";$("whiteBurstsVal").textContent=draft.white_bursts+"%";$("durationVal").textContent=draft.duration+"s";$("fpsVal").textContent=draft.fps+" FPS";$("whiteIntervalVal").textContent=draft.white_interval_ms/1000+"s";$("whiteHoldVal").textContent=draft.white_hold_ms+"ms";$("motionSpeedVal").textContent=draft.motion_speed+"%";$("colorEnergyVal").textContent=draft.color_energy+"%";
  const d=draft.duration,interval=draft.white_interval_ms/1000,hold=draft.white_hold_ms/1000;
  const windows=draft.white_scope==="throughout"?[[0,d*.96]]:draft.white_scope==="opening_finale"?[[0,d*.23],[d*.74,d*.96]]:[[0,d*.23]];
  let count=0;for(let n=0;n<=Math.floor(d*.96/interval);n++){const peak=n*interval;if(windows.some(([a,b])=>Math.max(0,peak-.14)>=a-1e-9&&peak+hold+.42<=b+1e-9))count++}
  $("flashCount").textContent=draft.white_bursts?count+" synchronized flashes per show.":"White flashes disabled.";
 }
-function updateField(obj,key,val){obj[key]=val;setDirty()}
+function updateField(obj,key,val){obj[key]=val;setDirty();if(key==="ip"||key==="name")renderDiscovery()}
 for(const k of numericFields){$(k).addEventListener("input",()=>{updateField(draft,k,Number($(k).value));updateValues()})}
 $("white_scope").addEventListener("change",()=>{updateField(draft,"white_scope",$("white_scope").value);updateValues()});
 for(const k of ["target","timezone"]){$(k).addEventListener("input",()=>updateField(draft,k,$(k).value))}
+function localSubnet(ip){
+ const parts=String(ip).split(".");
+ if(parts.length!==4||parts.some(p=>!/^\d{1,3}$/.test(p)||Number(p)>255))return "";
+ const [a,b,c]=parts.map(Number);
+ return a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)?[a,b,c,0].join(".")+"/24":"";
+}
+function suggestNetwork(){
+ if($("scanNetwork").value)return;
+ const existing=draft.controllers.map(d=>localSubnet(d.ip)).find(Boolean);
+ $("scanNetwork").value=existing||localSubnet(location.hostname)||"";
+}
+function canEdit(){return !!draft&&!busy()&&!cfg.armed&&!actionBusy}
+function renderDiscovery(){
+ const list=$("scanResults");list.replaceChildren();list.hidden=!scanDevices.length;
+ for(const device of scanDevices){
+  const found=draft.controllers.find(d=>d.ip===device.ip);
+  const compatible=device.count<=3000;
+  const details=el("div",{class:"scan-info"},[el("strong",{text:device.name}),el("span",{class:"small",text:device.ip+" · "+device.count+" pixels · WLED "+device.version+(device.live?" · receiving live data":"")})]);
+  const actions=el("div",{class:"scan-actions"});
+  if(found){
+   const expected=found.runs.reduce((n,r)=>n+r.count,0);
+   actions.append(el("span",{class:"small",text:"Configured: "+found.name+(expected!==device.count?" · check pixel count":"")}));
+  }else{
+   const assign=el("select",{"aria-label":"Existing controller for "+device.name,class:"scan-assign"},[el("option",{value:"",text:"Assign to existing…"}),...draft.controllers.map((d,i)=>el("option",{value:String(i),text:d.name}))]);
+   const use=el("button",{type:"button",text:"Use IP",class:"scan-use",disabled:true,onclick:()=>{
+    if(!canEdit()||assign.value==="")return;
+    const target=draft.controllers[Number(assign.value)];if(!target||draft.controllers.some(d=>d.ip===device.ip))return;
+    target.ip=device.ip;setDirty();renderControllers();toast("IP assigned. Existing run layout preserved.");
+   }});
+   assign.onchange=()=>{use.disabled=!canEdit()||assign.value===""};
+   const add=el("button",{type:"button",class:"scan-add",text:compatible?"+ Add disabled":"Over pixel limit",disabled:!compatible||draft.controllers.length>=8||!canEdit(),onclick:()=>{
+    if(!canEdit()||draft.controllers.length>=8||!compatible||draft.controllers.some(d=>d.ip===device.ip))return;
+    const runs=[];for(let count=device.count,i=1;count>0;i++){const n=Math.min(2000,count);runs.push({name:"Run "+i,count:n,reverse:false});count-=n}
+    draft.controllers.push({name:device.name,ip:device.ip,enabled:false,hidden:[],runs});
+    setDirty();renderControllers();toast("Controller added disabled. Verify its runs before enabling.");
+   }});
+   actions.append(assign,use,add);
+  }
+  list.append(el("div",{class:"scan-row"},[details,actions]));
+ }
+}
+$("findWled").onclick=async()=>{
+ if(!canEdit())return;
+ const network=$("scanNetwork").value.trim();if(!network){$("scanStatus").textContent="Enter your WLED subnet, e.g. 10.0.0.0/24.";return}
+ actionBusy=true;scanDevices=[];renderDiscovery();buttons();
+ $("findWled").textContent="Scanning…";$("scanStatus").textContent="Checking "+network+" for WLED controllers. This may take 15–30 seconds.";
+ try{
+  const r=await api("/api/discover",{network});
+  scanDevices=r.devices;
+  $("scanNetwork").value=r.network;
+  $("scanStatus").textContent="Found "+r.devices.length+" WLED controller"+(r.devices.length===1?"":"s")+" · "+r.scanned+" addresses checked."+(r.devices.length?" Assign an IP or add a disabled controller.":" Check the subnet, power and Wi-Fi, then try again.");
+ }catch(e){$("scanStatus").textContent=e.message;toast(e.message,true)}
+ finally{actionBusy=false;$("findWled").textContent="Find WLED";renderDiscovery();buttons()}
+};
+$("scanNetwork").oninput=()=>{scanDevices=[];renderDiscovery();$("scanStatus").textContent="Find controllers on this subnet without changing their lights."};
 function renderControllers(){const list=$("controllerList");list.replaceChildren();
  draft.controllers.forEach((d,di)=>{
   const name=el("input",{type:"text",value:d.name,maxlength:50,"aria-label":"Controller name",oninput:e=>updateField(d,"name",e.target.value)});
@@ -43,7 +98,7 @@ function renderControllers(){const list=$("controllerList");list.replaceChildren
   const add=el("button",{text:"+ Add run",disabled:d.runs.length>=12,onclick:()=>{d.runs.push({name:"New run",count:50,reverse:false});setDirty();renderControllers()}});
   list.append(el("div",{class:"device"},[head,runs,el("div",{class:"device-bottom"},[label("Hidden pixels (zero-based, comma-separated)",hidden),add])]));
  });
- buttons();
+ renderDiscovery();buttons();
 }
 $("addController").onclick=()=>{draft.controllers.push({name:"New controller",ip:"",enabled:false,hidden:[],runs:[{name:"New run",count:50,reverse:false}]});setDirty();renderControllers()};
 function busy(){return status&&["preparing","running","waiting","stopping"].includes(status.job.state)}
@@ -52,6 +107,10 @@ function buttons(){if(!cfg)return;const locked=busy()||cfg.armed||actionBusy;
  $("stop").disabled=!busy()||status.job.state==="stopping"||actionBusy;
  $("arm").disabled=actionBusy||(!cfg.armed&&(dirty||busy()));$("arm").textContent=cfg.armed?"Disarm scheduled show":"Arm midnight show";$("arm").className=(cfg.armed?"danger":"primary")+" full";
  $("addController").disabled=locked||draft.controllers.length>=8;
+ $("findWled").disabled=locked;$("scanNetwork").disabled=locked;
+ for(const n of document.querySelectorAll(".scan-assign"))n.disabled=locked;
+ for(const n of document.querySelectorAll(".scan-use"))n.disabled=locked||n.parentElement.querySelector(".scan-assign").value==="";
+ for(const n of document.querySelectorAll(".scan-add"))n.disabled=locked||draft.controllers.length>=8||n.textContent==="Over pixel limit";
  for(const n of document.querySelectorAll(".settings-grid input,.settings-grid select,.device input,#target,#timezone"))n.disabled=locked;
  for(const n of document.querySelectorAll(".device button")){if(locked){if(!n.disabled)n.dataset.locked="1";n.disabled=true}else if(n.dataset.locked){n.disabled=false;delete n.dataset.locked}}
 }

@@ -3,3 +3,17 @@
 @media(max-width:550px){main{padding:20px 12px}.header{padding:0 14px;height:68px}.intro{align-items:flex-start;margin-bottom:18px;gap:10px}.intro h2{font-size:24px}.intro p{font-size:12px}.clock strong{font-size:17px}.clock span{font-size:9px}.card{padding:14px}.section-head{gap:8px}.section-head p{font-size:11px}.preview-pill{font-size:9px}.screen{aspect-ratio:1.48}.transport{gap:7px}.transport button{padding:8px 11px}.transport .mono{font-size:10px}.settings-grid{grid-template-columns:1fr;gap:14px}.settings-grid label strong{display:inline;margin-left:8px;font-size:17px}.device-head{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.run{grid-template-columns:minmax(0,1fr) 70px;gap:6px}.run .check{min-height:30px}.run .remove{justify-self:end}.device-bottom{align-items:stretch;flex-direction:column;gap:8px}.controllers .section-head{flex-wrap:wrap}.overlay{top:10px;left:11px}.overlay strong{font-size:20px}}
 
 .tuning-heading{font-size:14px;color:var(--text);border-top:1px solid var(--stroke);padding-top:15px;margin:20px 0 14px}.settings-grid select{display:block;margin:8px 0}.tuning-note{margin-top:13px}
+
+.discovery{border:1px solid var(--stroke);background:var(--panel2);border-radius:10px;padding:14px;margin-bottom:15px}
+.discovery-search{display:flex;gap:12px;align-items:flex-start}
+.discovery-search label{flex:1;min-width:0;max-width:320px}
+.discovery-search label input{display:block;margin:5px 0 3px}
+.discovery-search button{margin-top:22px}
+.discovery>p{margin-top:10px}
+.scan-results{display:grid;gap:8px;margin-top:12px}
+.scan-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px;background:var(--panel);border:1px solid var(--stroke);border-radius:8px}
+.scan-info{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.scan-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;justify-content:flex-end}
+.scan-assign{width:auto;max-width:200px}
+@media(max-width:680px){.scan-row{align-items:stretch;flex-direction:column}.scan-actions{justify-content:flex-start}.scan-assign{flex:1;max-width:none;min-width:120px}}
+@media(max-width:400px){.discovery-search{flex-direction:column;gap:8px}.discovery-search label{width:100%;max-width:none}.discovery-search button{margin-top:0;width:100%}}

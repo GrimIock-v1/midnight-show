@@ -1,4 +1,5 @@
 import copy
+import http.client
 import json
 import os
 import socket
@@ -8,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 import app
 import engine
@@ -156,6 +158,74 @@ class AppTests(unittest.TestCase):
         with self.assertRaises(ValueError):app.validate(c)
         c=copy.deepcopy(self.c);c["controllers"][0]["ip"]=""
         with self.assertRaises(ValueError):app.require_targets(c)
+
+    def test_discovery_network_limits(self):
+        for address,expected in (("10.0.0.48/24","10.0.0.0/24"),
+                                 ("192.168.5.0/28","192.168.5.0/28"),
+                                 ("172.16.2.12/32","172.16.2.12/32")):
+            self.assertEqual(str(app.discovery_network(address)),expected)
+        for address in ("10.0.0.0/8","10.0.0.0/23","8.8.8.0/24",
+                        "127.0.0.0/24","169.254.0.0/24","172.32.0.0/24",
+                        "example.com","::1","10.0.0.1:80",None,{}):
+            with self.subTest(address=address),self.assertRaises(ValueError):
+                app.discovery_network(address)
+
+    def test_wled_detection_and_rejection(self):
+        info={"brand":"WLED","name":"Living room","ver":"0.15.0","leds":{"count":130},"live":True}
+        with patch.object(app,"read_wled_info",return_value=info):
+            self.assertEqual(app.probe_wled("10.0.0.15"),{"name":"Living room","version":"0.15.0","ip":"10.0.0.15","count":130,"live":True})
+        fork={**info,"brand":"QuinLED","mac":"123456789abc","udpport":21324,"fxcount":100,"arch":"esp32"}
+        with patch.object(app,"read_wled_info",return_value=fork):
+            self.assertIsNotNone(app.probe_wled("10.0.0.15"))
+        for bad in ({},[],{"name":"Other service","ver":"1","leds":{"count":2}},
+                    {**info,"leds":{"count":True}},{**info,"leds":None},
+                    {**info,"leds":{"count":0}},{**info,"ver":None}):
+            with self.subTest(bad=bad),patch.object(app,"read_wled_info",return_value=bad):
+                self.assertIsNone(app.probe_wled("10.0.0.15"))
+        with patch.object(app,"read_wled_info",side_effect=TimeoutError):
+            self.assertIsNone(app.probe_wled("10.0.0.15"))
+
+    def test_discovery_real_http_read_only(self):
+        requests=[]
+        mode=["ok"]
+        class FakeWLED(BaseHTTPRequestHandler):
+            def log_message(self,*args): pass
+            def do_GET(self):
+                requests.append(self.path)
+                if mode[0]=="redirect":
+                    self.send_response(302); self.send_header("Location","/toggle"); self.end_headers(); return
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"brand":"WLED","name":"Digi-Quad","ver":"0.15.0","leds":{"count":639}}).encode())
+        with ThreadingHTTPServer(("127.0.0.1",0),FakeWLED) as server:
+            thread=threading.Thread(target=server.serve_forever,daemon=True); thread.start()
+            factory=http.client.HTTPConnection
+            try:
+                with patch.object(app.http.client,"HTTPConnection",side_effect=lambda host,port,timeout:factory("127.0.0.1",server.server_port,timeout=timeout)) as connect:
+                    self.assertEqual(app.probe_wled("10.0.0.44")["count"],639)
+                    connect.assert_called_with("10.0.0.44",80,timeout=app.SCAN_TIMEOUT)
+                    mode[0]="redirect"
+                    self.assertIsNone(app.probe_wled("10.0.0.44"))
+                    self.assertEqual(requests,["/json/info","/json/info"])
+            finally:
+                server.shutdown(); thread.join()
+
+    def test_scan_does_not_modify_config_and_is_bounded(self):
+        initial=copy.deepcopy(self.c)
+        def probe(ip):
+            return {"ip":ip,"name":"WLED","count":20,"version":"0.15","live":False} if ip.endswith((".1",".6")) else None
+        with patch.object(app,"probe_wled",side_effect=probe) as mock,patch.object(app,"SETTINGS",self.c,create=True),patch.dict(app.JOB,{"state":"idle"}):
+            result=app.discover("10.0.0.0/29")
+            self.assertEqual(result["scanned"],6)
+            self.assertEqual(mock.call_count,6)
+            self.assertEqual([d["ip"] for d in result["devices"]],["10.0.0.1","10.0.0.6"])
+            self.assertEqual(self.c,initial)
+            self.c["armed"]=True
+            with self.assertRaises(ValueError): app.discover("10.0.0.0/29")
+            self.c["armed"]=False
+            with app.DISCOVERY_LOCK:
+                with self.assertRaises(ValueError): app.discover("10.0.0.0/29")
+                with self.assertRaises(ValueError): app.start(self.c,"test")
+            self.assertEqual(mock.call_count,6)
 
     def test_target_timezone(self):
         self.c["target"]="2027-01-01T00:00"

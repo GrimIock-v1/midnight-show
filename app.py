@@ -1,6 +1,7 @@
 """Local-only web service, persistent configuration, one-shot scheduler."""
 import copy
 import datetime as dt
+import http.client
 import ipaddress
 import json
 import os
@@ -24,6 +25,9 @@ STOP=threading.Event()
 JOB={"state":"idle","message":"Ready. Preview is safe and does not control your lights.","started":None,"source":None}
 THREAD=None
 LOCAL_NETS=[ipaddress.ip_network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","127.0.0.0/8")]
+DISCOVERY_LOCK=threading.Lock()
+SCAN_WORKERS=24
+SCAN_TIMEOUT=1.2
 
 def default_config():
     year=dt.datetime.now(ZoneInfo(TZ)).year+1
@@ -128,6 +132,73 @@ def require_targets(c):
     if any(not d["ip"] for d in enabled): raise ValueError("Enter an IP address for every enabled controller.")
     return enabled
 
+def discovery_network(value):
+    """Explicit, bounded scan of private IPv4 addresses only."""
+    if not isinstance(value,str) or len(value)>32:
+        raise ValueError("Enter a private IPv4 subnet, e.g. 10.0.0.0/24.")
+    try:
+        network=ipaddress.IPv4Network(value.strip(),strict=False)
+    except ValueError as e:
+        raise ValueError("Enter a private IPv4 subnet, e.g. 10.0.0.0/24.") from e
+    if network.prefixlen<24 or not any(network.subnet_of(n) for n in LOCAL_NETS[:3]):
+        raise ValueError("Scan a private IPv4 subnet of /24 or smaller (up to 256 addresses).")
+    return network
+
+def read_wled_info(ip,timeout):
+    # A single read-only HTTP request to a numeric address, never following
+    # redirects, forwarding credentials, resolving names or using a proxy.
+    connection=http.client.HTTPConnection(ip,80,timeout=timeout)
+    try:
+        connection.request("GET","/json/info",headers={"Connection":"close"})
+        response=connection.getresponse()
+        if response.status!=200:
+            raise ValueError("WLED info unavailable.")
+        raw=response.read(128*1024+1)
+        if len(raw)>128*1024: raise ValueError("Info response too large.")
+        info=json.loads(raw)
+        if not isinstance(info,dict): raise ValueError("Invalid info response.")
+        return info
+    finally:
+        connection.close()
+
+def probe_wled(ip):
+    """Return verified WLED identity and LED count; ignore unrelated hosts."""
+    try:
+        info=read_wled_info(ip,SCAN_TIMEOUT)
+        name,version=info.get("name"),info.get("ver")
+        count=info.get("leds",{}).get("count")
+        brand=info.get("brand","")
+        # Standard WLED identifies itself by brand. Compatible builds can
+        # use another name but still expose the characteristic info fields.
+        signature=(isinstance(brand,str) and "wled" in brand.lower()) or (
+            isinstance(info.get("mac"),str) and type(info.get("udpport")) is int
+            and type(info.get("fxcount")) is int and isinstance(info.get("arch"),str))
+        if not signature or not isinstance(name,str) or not isinstance(version,str) or not version.strip():
+            return None
+        if type(count) is not int or count<1: return None
+        return {"name":name.strip()[:50] or "WLED","version":version.strip()[:50],
+                "ip":ip,"count":count,"live":info.get("live") is True}
+    except (OSError,ValueError,TypeError,AttributeError,http.client.HTTPException):
+        return None
+
+def scan_wled(network):
+    addresses=[str(ip) for ip in network.hosts()]
+    with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
+        devices=[device for device in pool.map(probe_wled,addresses) if device is not None]
+    return {"network":str(network),"scanned":len(addresses),"devices":devices}
+
+def discover(value):
+    network=discovery_network(value)
+    with LOCK:
+        if SETTINGS["armed"] or is_busy():
+            raise ValueError("Disarm the schedule and stop the show before scanning.")
+        if not DISCOVERY_LOCK.acquire(blocking=False):
+            raise ValueError("A WLED scan is already in progress.")
+    try:
+        return scan_wled(network)
+    finally:
+        DISCOVERY_LOCK.release()
+
 def check_one(d):
     count=sum(r["count"] for r in d["runs"])
     answer={"name":d["name"],"ip":d["ip"],"expected":count,"ok":False}
@@ -198,6 +269,7 @@ def start(c,source,start_at=None):
     global THREAD
     with LOCK:
         if is_busy(): raise ValueError("A show is already running or preparing.")
+        if DISCOVERY_LOCK.locked(): raise ValueError("Wait for the WLED scan to finish.")
         require_targets(c)
         STOP.clear()
         JOB.update(state="preparing",message="Checking WLED controllers…",started=None,source=source)
@@ -285,6 +357,9 @@ class Handler(BaseHTTPRequestHandler):
                     c["armed"]=False
                     save_config(c); SETTINGS=c
                 return self.reply(state())
+            if path=="/api/discover":
+                if not isinstance(payload,dict): raise ValueError("Enter a network to scan.")
+                return self.reply(discover(payload.get("network")))
             if path=="/api/check":
                 with LOCK: c=copy.deepcopy(SETTINGS)
                 return self.reply({"checks":connections(c)})
@@ -302,6 +377,7 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/arm","/api/disarm"):
                 with LOCK:
                     if path=="/api/arm":
+                        if DISCOVERY_LOCK.locked(): raise ValueError("Wait for the WLED scan to finish.")
                         require_targets(SETTINGS)
                         if is_busy(): raise ValueError("Stop the current show before arming.")
                         if target_epoch(SETTINGS)-time.time()<COUNTDOWN+8:

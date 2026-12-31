@@ -55,7 +55,15 @@
 <div class="footer-actions"><span id="tuningStatus" role="status"></span><button id="saveTuning" class="primary">Save settings</button></div>
 </section>
 <section class="card controllers">
-<div class="section-head"><div><h3>WLED controllers</h3><p>Map runs in WLED’s logical pixel order. Reverse a run to align its motion.</p></div><button id="addController">+ Add controller</button></div>
+<div class="section-head"><div><h3>WLED controllers</h3><p>Map runs in WLED’s logical pixel order. Reverse a run to align its motion.</p></div><button id="addController">+ Add manually</button></div>
+<div class="discovery">
+<div class="discovery-search">
+<label>Network to scan<input id="scanNetwork" type="text" maxlength="32" placeholder="10.0.0.0/24" spellcheck="false" autocapitalize="none"><span class="small">Private IPv4 subnet, up to 256 addresses.</span></label>
+<button id="findWled" type="button" disabled>Find WLED</button>
+</div>
+<p class="small" id="scanStatus" role="status" aria-live="polite">Discover controllers without changing their lights.</p>
+<div id="scanResults" class="scan-results" hidden></div>
+</div>
 <div id="controllerList"></div>
 <div class="footer-actions"><span id="saveStatus" role="status"></span><button id="save" class="primary">Save settings</button></div>
 </section>

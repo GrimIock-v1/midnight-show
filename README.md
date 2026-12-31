@@ -24,7 +24,7 @@ A dependency-free Python 3.12 web app that previews and streams a custom New Yea
    ```
 
 3. Open the web interface on your Unraid server at port 8099.
-4. Enter your Digi-Quad's IP. The defaults are 188 lower roof pixels and 196 upper roof pixels, in that order, totaling 384. Verify against WLED's logical count. Enable the optional Digi-Uno, enter its IP, and replace its placeholder 50 pixels with the actual count. Add other WLED controllers (including Dig-Next-2) using Add controller; set the real LED count and ensure powered outputs are enabled. Add runs as needed. Enter optional hidden logical pixel indexes only if appropriate for your current LED map.
+4. Use **Find WLED** in the WLED controllers section or enter your Digi-Quad's IP manually. The defaults are 188 lower roof pixels and 196 upper roof pixels, in that order, totaling 384. Verify against WLED's logical count. Enable the optional Digi-Uno, enter its IP, and replace its placeholder 50 pixels with the actual count. Add other WLED controllers (including Dig-Next-2) using Add controller; set the real LED count and ensure powered outputs are enabled. Add runs as needed. Enter optional hidden logical pixel indexes only if appropriate for your current LED map.
 5. Save settings, click **Check connections**, preview the show, then perform a real-light test while watching the house.
 
 The Docker image build requires access to Docker Hub for `python:3.12-slim` unless it is already cached. Port 8099 is a chosen default; change the host mapping if another service uses it.
@@ -49,6 +49,14 @@ Copy `unraid/my-midnight-show.xml` into `/boot/config/plugins/dockerMan/template
 If a local version is already installed, back up the appdata and edit the existing container's repository to the GHCR image instead of creating a second container with the same name/port. The Docker tab can check for new images after the first published build. Avoid updating or restarting while an armed or running show is imminent.
 
 The registry image is private by default; visibility can be adjusted independently from the source repository. Never commit controller addresses, appdata/config.json, or registry credentials.
+
+## Find WLED controllers
+
+Open **WLED controllers**, check the suggested subnet (for example `10.0.0.0/24`), and click **Find WLED**. The app suggests a /24 based on an existing controller address or the IPv4 address used to open the web UI. If you open it by hostname, or the lights use a different subnet, enter their network manually. Only private IPv4 subnets of /24 or smaller are accepted. Scans use parallel read-only WLED JSON info requests on HTTP port 80; no lights are changed, and Docker bridge networking works when the container can reach the LAN.
+
+Each result shows the device name, IP, firmware version, logical pixel count and active realtime status. Use **Assign to existing…** and **Use IP** to update the address of a mapped controller without changing its runs or hidden pixels. **Add disabled** creates a new controller with the reported count; verify its layout and enable it manually. Already-configured addresses are identified rather than added again. Save settings to persist the changes. In particular, do not enable a Digi-Uno separately if your Digi-Quad is already forwarding pixels to it.
+
+Powered-off devices, controllers on unreachable VLANs, devices using a nonstandard HTTP port, or slow responses may not be discovered; enter their IP manually if needed. Discovery does not run while a show is armed or running.
 
 ## WLED configuration and electrical precautions
 
