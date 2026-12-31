@@ -552,7 +552,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0<=t<=COUNTDOWN+c["duration"]: raise ValueError("Invalid preview time.")
                 rows=[r for _,_,runs in render(c,t) for r in runs]
                 return self.reply({"rows":rows,"phase":phase(t,c["duration"]),"time":t})
-            files={"/":("index.html","text/html; charset=utf-8"),"/app.js":("app.js","text/javascript; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8")}
+            files={"/":("index.html","text/html; charset=utf-8"),"/app.js":("app.js","text/javascript; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8"),
+                   "/fonts/handbook-display.ttf":("fonts/handbook-display.ttf","font/ttf"),
+                   "/fonts/handbook-regular.ttf":("fonts/handbook-regular.ttf","font/ttf"),
+                   "/fonts/handbook-bold.ttf":("fonts/handbook-bold.ttf","font/ttf")}
             if parts.path not in files: return self.reply({"error":"Not found"},404)
             filename,mime=files[parts.path]
             body=(ROOT/"static"/filename).read_bytes()

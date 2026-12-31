@@ -206,12 +206,31 @@ const canvas=$("canvas"),ctx=canvas.getContext("2d");
 function draw(frame){
  const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;const dpr=Math.min(devicePixelRatio||1,2);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
  const X=x=>x*w,Y=y=>y*h;
+ // Original fixed night-sky illustration behind the functional pixel preview.
+ ctx.save();
+ const sky=ctx.createLinearGradient(0,0,0,h);
+ sky.addColorStop(0,"#171c2c");sky.addColorStop(.68,"#293044");sky.addColorStop(1,"#1d202b");
+ ctx.fillStyle=sky;ctx.fillRect(0,0,w,h);
+ const halo=ctx.createRadialGradient(X(.79),Y(.20),0,X(.79),Y(.20),w*.21);
+ halo.addColorStop(0,"#ba96552e");halo.addColorStop(1,"#ba965500");ctx.fillStyle=halo;ctx.fillRect(0,0,w,h);
+ for(let i=0;i<44;i++){
+   const x=((i*73+29)%197)/197,y=((i*37+13)%89)/160+.025;
+   const radius=i%9===0?1.1:.55;
+   ctx.fillStyle=i%4===0?"#d7ba7eaa":"#d4d7d65c";
+   ctx.beginPath();ctx.arc(X(x),Y(y),radius,0,Math.PI*2);ctx.fill();
+ }
+ const moonR=Math.min(w,h)*.068,mx=X(.80),my=Y(.19);
+ ctx.fillStyle="#dfc89a";ctx.beginPath();ctx.arc(mx,my,moonR,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle="#1d2334";ctx.beginPath();ctx.arc(mx+moonR*.38,my-moonR*.22,moonR*.91,0,Math.PI*2);ctx.fill();
+ ctx.strokeStyle="#a68a5e33";ctx.lineWidth=.7;
+ for(let i=0;i<5;i++){ctx.beginPath();ctx.moveTo(X(.06),Y(.84+i*.024));ctx.lineTo(X(.94),Y(.84+i*.024));ctx.stroke()}
+ ctx.restore();
  // Stylized house, not a claim to match the actual roof geometry.
  function poly(points,fill,stroke){ctx.beginPath();points.forEach(([x,y],i)=>i?ctx.lineTo(X(x),Y(y)):ctx.moveTo(X(x),Y(y)));ctx.closePath();ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=1;ctx.stroke()}}
- poly([[.13,.82],[.13,.53],[.22,.43],[.36,.43],[.36,.28],[.5,.14],[.64,.28],[.64,.43],[.78,.43],[.87,.53],[.87,.82]],"#111927","#243145");
- poly([[.09,.57],[.25,.40],[.43,.40],[.5,.48],[.57,.40],[.75,.40],[.91,.57],[.87,.59],[.13,.59]],"#172131","#2a3a50");
- poly([[.3,.36],[.5,.135],[.7,.36],[.66,.39],[.34,.39]],"#171f2f","#2a3a50");
- ctx.fillStyle="#070e18";ctx.fillRect(X(.24),Y(.65),X(.11),Y(.17));ctx.fillRect(X(.65),Y(.65),X(.11),Y(.17));ctx.fillRect(X(.46),Y(.64),X(.08),Y(.18));ctx.fillRect(X(.462),Y(.33),X(.075),Y(.09));
+ poly([[.13,.82],[.13,.53],[.22,.43],[.36,.43],[.36,.28],[.5,.14],[.64,.28],[.64,.43],[.78,.43],[.87,.53],[.87,.82]],"#262732","#615849");
+ poly([[.09,.57],[.25,.40],[.43,.40],[.5,.48],[.57,.40],[.75,.40],[.91,.57],[.87,.59],[.13,.59]],"#302c35","#8e7955");
+ poly([[.3,.36],[.5,.135],[.7,.36],[.66,.39],[.34,.39]],"#302c35","#8e7955");
+ ctx.fillStyle="#161720";ctx.fillRect(X(.24),Y(.65),X(.11),Y(.17));ctx.fillRect(X(.65),Y(.65),X(.11),Y(.17));ctx.fillRect(X(.46),Y(.64),X(.08),Y(.18));ctx.fillRect(X(.462),Y(.33),X(.075),Y(.09));
  const paths=[[[.095,.56],[.25,.40],[.43,.40],[.5,.48],[.57,.40],[.75,.40],[.905,.56]],[[.3,.36],[.5,.135],[.7,.36]]];
  const rows=frame.rows;
  for(let i=2;i<rows.length;i++){const y=.83+(i-2)*(.12/Math.max(1,rows.length-2));paths.push([[.12,y],[.88,y]])}

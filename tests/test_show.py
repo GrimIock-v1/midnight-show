@@ -7,6 +7,7 @@ import struct
 import tempfile
 import threading
 import time
+import urllib.request
 import unittest
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -329,6 +330,28 @@ class AppTests(unittest.TestCase):
         self.assertEqual([d["status"] for d in result],["pass","skipped"])
         self.assertEqual(read.call_count,2)
         self.assertFalse(app.DIAGNOSTIC_LOCK.locked())
+
+    def test_handbook_ui_serves_local_fonts(self):
+        with ThreadingHTTPServer(("127.0.0.1",0),app.Handler) as server:
+            thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+            base=f"http://127.0.0.1:{server.server_port}"
+            try:
+                with urllib.request.urlopen(base,timeout=2) as r:
+                    html=r.read().decode()
+                for section in ("preview","live","settings","controllers"):
+                    self.assertIn(f'href="#{section}"',html);self.assertIn(f'id="{section}"',html)
+                with urllib.request.urlopen(base+"/style.css",timeout=2) as r:
+                    css=r.read().decode()
+                for filename in ("handbook-display.ttf","handbook-regular.ttf","handbook-bold.ttf"):
+                    route="/fonts/"+filename
+                    self.assertIn(route,css)
+                    with urllib.request.urlopen(base+route,timeout=2) as r:
+                        self.assertEqual(r.headers.get_content_type(),"font/ttf")
+                        self.assertEqual(r.read(),(app.ROOT/"static/fonts"/filename).read_bytes())
+                for filename in ("OFL-Cormorant-Garamond.txt","OFL-Lora.txt"):
+                    self.assertTrue((app.ROOT/"static/fonts"/filename).exists())
+            finally:
+                server.shutdown();thread.join()
 
     def test_target_timezone(self):
         self.c["target"]="2027-01-01T00:00"

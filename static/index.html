@@ -2,22 +2,22 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light">
 <title>Midnight Show</title><link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="header"><div class="brand"><span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 4v8M20 28v8M4 20h8M28 20h8M8.7 8.7l5.7 5.7M25.6 25.6l5.7 5.7M8.7 31.3l5.7-5.7M25.6 14.4l5.7-5.7" stroke="currentColor" stroke-width="2.7" stroke-linecap="round"/><circle cx="20" cy="20" r="4.2" fill="currentColor"/></svg></span><div><h1>Midnight Show</h1><p>WLED light show controller</p></div></div><span id="connection" class="pill"><i></i> Connecting</span></header>
+<header class="header"><div class="brand"><span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 4v8M20 28v8M4 20h8M28 20h8M8.7 8.7l5.7 5.7M25.6 25.6l5.7 5.7M8.7 31.3l5.7-5.7M25.6 14.4l5.7-5.7" stroke="currentColor" stroke-width="2.7" stroke-linecap="round"/><circle cx="20" cy="20" r="4.2" fill="currentColor"/></svg></span><div><h1>Midnight Show</h1><p>WLED light-show grimoire</p></div></div><nav class="chapter-nav" aria-label="Show sections"><a href="#preview">Preview</a><a href="#live">Live controls</a><a href="#settings">Settings</a><a href="#controllers">Controllers</a></nav><span id="connection" class="pill"><i></i> Connecting</span></header>
 <main>
 <section class="intro"><div><h2>New Year’s light show</h2><p>Preview the sequence, configure your WLED controllers, and schedule a midnight launch.</p></div><div class="clock"><span id="clockLabel">LOCAL TIME</span><strong id="clock">--:--:--</strong></div></section>
 <div class="layout">
-<section class="card preview">
+<section class="card preview" id="preview">
 <div class="section-head"><div><h3>Show preview</h3><p id="previewSummary">Pixel simulation · no commands sent</p></div><span class="pill preview-pill"><i></i> SIMULATION</span></div>
 <div class="screen"><canvas id="canvas" aria-label="Schematic animated preview of your configured roofline"></canvas><div class="overlay"><span id="phase">Countdown</span><strong id="previewTime">T−00:10</strong></div><div class="screen-label">SCHEMATIC ROOFLINE</div></div>
 <div class="transport"><button id="play" class="primary">▶ Play</button><button id="restart" class="icon-btn" title="Restart preview" aria-label="Restart preview">↻</button><input id="scrub" type="range" min="0" max="70" step="0.05" value="0" aria-label="Preview position"><span id="elapsed" class="mono">0:00 / 1:10</span></div>
 <div class="timeline" id="timeline" aria-label="Show phases"></div>
 <div class="legend"><span><i style="--dot:#f5b74e"></i>Countdown</span><span><i style="--dot:#bd69fb"></i>White bursts + fireworks</span><span><i style="--dot:#46dbe1"></i>Rainbow</span><span><i style="--dot:#4e7cf4"></i>Comets</span><span><i style="--dot:#f5d9a2"></i>Finale</span></div>
 </section>
-<aside class="card live">
+<aside class="card live" id="live">
 <div class="section-head"><div><h3>Live controls</h3><p>Send the show to your house</p></div><span id="jobBadge" class="pill"><i></i> Idle</span></div>
 <div id="jobMessage" class="status-box" role="status">Ready</div>
 <div id="liveProgress" class="live-progress" hidden><div id="liveProgressBar"></div></div>
@@ -39,7 +39,7 @@
 <button id="arm" class="primary full">Arm midnight show</button>
 <p class="small">Keep your server and WLED controllers powered on. A scheduled show automatically disarms after firing.</p>
 </aside>
-<section class="card settings">
+<section class="card settings" id="settings">
 <div class="section-head"><div><h3>Show settings</h3><p>Adjust the performance and intensity</p></div><span id="dirty" class="pill" hidden>Unsaved changes</span></div>
 <div class="settings-grid">
 <label>LED output brightness <strong id="brightnessVal">35%</strong><input id="brightness" type="range" min="1" max="100" value="35"><span class="small">Software cap; keep WLED’s current limit configured.</span></label>
@@ -61,7 +61,7 @@
 </div>
 <div class="footer-actions"><span id="tuningStatus" role="status"></span><button id="saveTuning" class="primary">Save settings</button></div>
 </section>
-<section class="card controllers">
+<section class="card controllers" id="controllers">
 <div class="section-head"><div><h3>WLED controllers</h3><p>Map runs in WLED’s logical pixel order. Reverse a run to align its motion.</p></div><button id="addController">+ Add manually</button></div>
 <div class="discovery">
 <div class="discovery-search">

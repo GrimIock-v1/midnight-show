@@ -1,6 +1,6 @@
 # Midnight Show for WLED
 
-A dependency-free Python 3.12 web app that previews and streams a custom New Year's show over DDP (UDP 4048). No WLED firmware modification, MQTT, music files, or external Internet service is required at runtime.
+A dependency-free Python 3.12 web app that previews and streams a custom New Year's show over DDP (UDP 4048). No WLED firmware modification, MQTT, music files, or external Internet service is required at runtime. The original fantasy-handbook UI uses a parchment palette and local Cormorant Garamond (Latin subset) and Lora fonts under the SIL Open Font License; licenses are in static/fonts. No fonts or artwork are downloaded at runtime.
 
 ## Install on Unraid from source
 
