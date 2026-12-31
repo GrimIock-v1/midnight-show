@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from zoneinfo import ZoneInfo
-from engine import COUNTDOWN, render, phase, send_frame, TUNING_DEFAULTS, TUNING_RANGES, WHITE_SCOPES
+from engine import COUNTDOWN, render, phase, send_frame, TUNING_DEFAULTS, TUNING_RANGES, WHITE_SCOPES, RELAY_TEST_DURATION, relay_test_phase, render_relay_test
 
 ROOT=Path(__file__).resolve().parent
 CONFIG=Path(os.environ.get("CONFIG_PATH","/data/config.json"))
@@ -37,10 +37,10 @@ def default_config():
     return {"brightness":35,**TUNING_DEFAULTS,"duration":60,"fps":25,"timezone":TZ,
         "target":f"{year}-01-01T00:00","armed":False,
         "controllers":[
-          {"name":"Digi-Quad","ip":"","enabled":True,"hidden":[],"runs":[
+          {"name":"Digi-Quad","ip":"","enabled":True,"hidden":[],"relay_pixels":[],"runs":[
             {"name":"Lower roof","count":188,"reverse":False},
             {"name":"Upper roof","count":196,"reverse":False}]},
-          {"name":"Digi-Uno","ip":"","enabled":False,"hidden":[],"runs":[
+          {"name":"Digi-Uno","ip":"","enabled":False,"hidden":[],"relay_pixels":[],"runs":[
             {"name":"Extra run","count":50,"reverse":False}]}
         ]}
 
@@ -111,8 +111,12 @@ def validate(raw):
         hidden=d["hidden"]
         if not isinstance(hidden,list) or len(hidden)>count: raise ValueError("Invalid hidden pixel list.")
         hidden=sorted({integer(h,0,count-1,"Hidden pixel index") for h in hidden})
+        raw_relays=d.get("relay_pixels",[])
+        if not isinstance(raw_relays,list) or len(raw_relays)>count: raise ValueError("Invalid power relay pixel list.")
+        relays=sorted({integer(h,0,count-1,"Power relay pixel index") for h in raw_relays})
+        if set(hidden)&set(relays): raise ValueError(f"{name}: a power relay pixel cannot also be hidden.")
         if enabled: total+=count
-        devices.append({"name":name,"ip":ip,"enabled":enabled,"runs":normalized,"hidden":hidden})
+        devices.append({"name":name,"ip":ip,"enabled":enabled,"runs":normalized,"hidden":hidden,"relay_pixels":relays})
     if total>MAX_PIXELS: raise ValueError(f"Maximum {MAX_PIXELS} enabled pixels total.")
     c["controllers"]=devices
     return c
@@ -202,16 +206,55 @@ def discover(value):
     finally:
         DISCOVERY_LOCK.release()
 
+def binary_outputs(cfg):
+    """Return verified type-40 logical indexes or None if unreadable.
+    Reject overlap with an ordinary light output or invalid binary ranges."""
+    buses=object_field(object_field(cfg,"hw"),"led").get("ins")
+    if not isinstance(buses,list) or not buses: return None
+    ranges=[]
+    for bus in buses:
+        if not isinstance(bus,dict): return None
+        start,n,typ=bus.get("start"),bus.get("len"),bus.get("type")
+        if any(type(v) is not int for v in (start,n,typ)) or start<0 or n<1: return None
+        if typ==40 and n!=1: raise ValueError("WLED reports an invalid binary output length.")
+        ranges.append((start,start+n,typ))
+    binary=sorted({a for a,b,t in ranges if t==40})
+    if any(a<=i<b and t!=40 for i in binary for a,b,t in ranges):
+        raise ValueError("A binary output overlaps an ordinary LED output. Verify LED Preferences.")
+    return binary
+
+def relay_guard(d,cfg,state):
+    relays=d.get("relay_pixels",[])
+    actual=binary_outputs(cfg)
+    if actual is None:
+        if relays: raise ValueError("Cannot verify configured power relay outputs. Check WLED configuration access.")
+        # Preserve support for older or protected firmware, but report unknown.
+        return None
+    if set(actual)!=set(relays):
+        if actual:
+            raise ValueError(f"WLED binary output(s) {actual} must match explicitly confirmed Power relay pixels. Do not animate or hide these outputs.")
+        raise ValueError("Configured power relay indexes are not WLED binary outputs.")
+    if relays:
+        live=object_field(object_field(cfg,"if"),"live")
+        if live.get("rlm") is not False:
+            raise ValueError("For a power relay, turn off Respect LED maps in this controller's Sync Interfaces to verify direct pixel addressing.")
+        if live.get("mso") is not False or live.get("offset")!=0:
+            raise ValueError("For power relay control, disable Use main segment only and set Realtime LED offset to 0.")
+        addr=object_field(live,"dmx").get("addr")
+        if addr is not None and addr!=1:
+            raise ValueError("For power relay control, set the DMX start address to 1.")
+        if state.get("on") is not True:
+            raise ValueError("Turn on the lights normally in WLED and confirm the power relay is on before testing or arming a relay-equipped controller.")
+        if state.get("lor") != 0:
+            raise ValueError("Turn off WLED live-data override before controlling a power relay.")
+    return actual
+
 def check_one(d):
     count=sum(r["count"] for r in d["runs"])
     answer={"name":d["name"],"ip":d["ip"],"expected":count,"ok":False}
     try:
-        # Do not follow HTTP redirects to another host or send proxy requests.
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self,*args,**kwargs): return None
-        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-        with opener.open(f'http://{d["ip"]}/json/info',timeout=2.8) as response:
-            info=json.loads(response.read(128*1024))
+        payload=read_wled_info(d["ip"],2.5,"/json/si")
+        info=payload["info"]; state=payload["state"]
         actual=info["leds"]["count"]
         answer.update({"actual":actual,"version":info.get("ver","Unknown"),"live":bool(info.get("live"))})
         if actual!=count:
@@ -219,7 +262,14 @@ def check_one(d):
         elif info.get("live"):
             answer["message"]="WLED is already receiving a live stream. Stop the other sender first."
         else:
-            answer.update(ok=True,message=f"Reachable · {actual} pixels · WLED {answer['version']}")
+            try: config=read_wled_info(d["ip"],2.5,"/json/cfg")
+            except (OSError,ValueError,KeyError,TypeError,AttributeError,http.client.HTTPException): config={}
+            try: binary=relay_guard(d,config,state)
+            except ValueError as e:
+                answer["message"]=str(e)
+                return answer
+            answer.update(ok=True,message=f"Reachable · {actual} pixels · WLED {answer['version']}",relay_pixels=binary)
+            if binary is None: answer["message"]+=" · power relay outputs not verified"
     except Exception as e:
         answer["message"]=f"Cannot verify WLED ({type(e).__name__}). Check IP and Wi-Fi."
     return answer
@@ -236,14 +286,17 @@ def log_event(event, **fields):
         LOGS.append(line)
         print(line,flush=True)
 
-def frame_stats(data):
-    """Snapshot of actual RGB bytes passed to the DDP sender, not a preview."""
-    lit=colored=0
-    for r,g,b in zip(data[0::3],data[1::3],data[2::3]):
+def frame_stats(data,relay_pixels=()):
+    """Summarize physical LED colour bytes separately from binary outputs."""
+    lit=colored=0; peaks=[0,0,0]; relays=set(relay_pixels)
+    for i,(r,g,b) in enumerate(zip(data[0::3],data[1::3],data[2::3])):
+        if i in relays: continue
         lit+=bool(r or g or b)
         colored+=r!=g or g!=b
-    return {"pixels":len(data)//3,"lit":lit,"colored":colored,
-            "peak_rgb":[max(data[i::3],default=0) for i in range(3)]}
+        peaks=[max(peaks[0],r),max(peaks[1],g),max(peaks[2],b)]
+    return {"pixels":len(data)//3,"lit":lit,"colored":colored,"peak_rgb":peaks,
+            "relay_pixels":sorted(relays),
+            "relays_on":[i for i in sorted(relays) if any(data[i*3:i*3+3])]}
 
 def diagnostic_one(d):
     """GET only: WLED can report realtime mode/source, but not a DDP ACK."""
@@ -401,11 +454,22 @@ def setup_check_one(d,enabled_ips):
                         f"Logical pixels {start}–{start+n-1} are sent to a network output"+(f" at {row['target']}." if "target" in row else "."))
             if start+n>actual:
                 finding("warning","Output index range",f"Output {start}–{start+n-1} exceeds WLED's reported logical count {actual}. Verify LED Preferences.")
+            if typ==40:
+                row["binary"]=True
+                finding("info","Binary on/off output",f"Logical pixel {start} is a control output, not an LED.")
             result["outputs"].append(row)
         if not result["outputs"]:
             finding("unknown","LED output layout","No recognizable LED output ranges reported. Verify LED Preferences manually.")
         else:
             finding("info","LED output layout",f"{len(result['outputs'])} output(s) reported. Physical wiring and colour order still require a visual test.")
+    try:
+        binary=relay_guard(d,cfg,state)
+        if binary:
+            finding("pass","Power relay protection",f"Confirmed binary indexes {binary}; held on independently of animation.")
+        elif binary is None:
+            finding("unknown","Power relay verification","Unable to inspect output types. Confirm no binary power outputs are being animated.")
+    except ValueError as e:
+        finding("error","Power relay protection",str(e))
     return finish()
 
 def setup_checks(c):
@@ -427,12 +491,24 @@ def update_job(**values):
 def is_busy():
     return JOB["state"] in ("preparing","waiting","running","stopping")
 
+def relay_test_config(c):
+    targets=[d for d in require_targets(c) if d.get("relay_pixels")]
+    if len(targets)!=1:
+        raise ValueError("Enable exactly one controller with confirmed Power relay pixels for this test.")
+    test=copy.deepcopy(c)
+    for d in test["controllers"]: d["enabled"]=d["ip"]==targets[0]["ip"] and d["enabled"]
+    test["brightness"]=min(c["brightness"],20)
+    test["fps"]=15
+    test["white_bursts"]=0
+    return test
+
 def worker(c,source,start_at=None):
     stats={}
+    is_relay_test=source=="relay_test"
     try:
-        log_event("show_start",source=source,brightness=c["brightness"],fps=c["fps"],duration=c["duration"],
+        log_event("show_start",source=source,brightness=c["brightness"],fps=c["fps"],duration=RELAY_TEST_DURATION if is_relay_test else c["duration"],
                   white_bursts=c.get("white_bursts"),white_scope=c.get("white_scope"),
-                  controllers=[{"name":d["name"],"ip":d["ip"],"pixels":sum(r["count"] for r in d["runs"])} for d in c["controllers"] if d["enabled"]])
+                  controllers=[{"name":d["name"],"ip":d["ip"],"pixels":sum(r["count"] for r in d["runs"]),"relay_pixels":d.get("relay_pixels",[])} for d in c["controllers"] if d["enabled"]])
         checks=connections(c)
         for check in checks: log_event("controller_check",**check)
         failures=[d["name"]+": "+d["message"] for d in checks if not d["ok"]]
@@ -446,11 +522,11 @@ def worker(c,source,start_at=None):
                 if STOP.wait(min(.15,max(0,start_at-time.time()))):
                     log_event("show_stopped",reason="Cancelled before countdown")
                     update_job(state="stopped",message="Cancelled. No frames sent.",started=None); return
-        total=COUNTDOWN+c["duration"]
+        total=RELAY_TEST_DURATION if is_relay_test else COUNTDOWN+c["duration"]
         initial=max(0,time.time()-start_at) if start_at is not None else 0
         if initial>2: raise ValueError("Countdown start was missed; show cancelled to avoid an unexpected late start.")
         base=time.monotonic()-initial
-        update_job(state="running",message="Streaming DDP to WLED",started=time.time()-initial)
+        update_job(state="running",message="Relay test: holding power on through steady colours." if is_relay_test else "Streaming DDP to WLED",started=time.time()-initial,total_seconds=total)
         sequences={}
         last_report=-5
         last_phase=None
@@ -459,9 +535,10 @@ def worker(c,source,start_at=None):
             while not STOP.is_set():
                 elapsed=time.monotonic()-base
                 if elapsed>=total: break
-                current_phase=phase(elapsed,c["duration"])
+                current_phase=relay_test_phase(elapsed) if is_relay_test else phase(elapsed,c["duration"])
                 report=current_phase!=last_phase or elapsed-last_report>=5
-                for d,data,_ in render(c,elapsed):
+                frames=render_relay_test(c,elapsed) if is_relay_test else render(c,elapsed)
+                for d,data,_ in frames:
                     ip=d["ip"]
                     item=stats.setdefault(ip,{"name":d["name"],"ip":ip,"frames_sent":0,"datagrams_sent":0,"colored_frames_sent":0})
                     try:
@@ -476,13 +553,13 @@ def worker(c,source,start_at=None):
                     item["datagrams_sent"]+=(len(data)+1439)//1440
                     if report:
                         log_event("ddp_frame",elapsed_s=round(elapsed,2),phase=current_phase,
-                                  **item,**frame_stats(data),target_frame=frame)
+                                  **item,**frame_stats(data,d.get("relay_pixels",[])),target_frame=frame)
                 if report:
                     last_report=elapsed
                     last_phase=current_phase
                 frame=max(frame+1,int(elapsed*c["fps"])+1)
                 STOP.wait(max(0,base+frame/c["fps"]-time.monotonic()))
-        message="Stopped sending. WLED resumes after its realtime timeout." if STOP.is_set() else "Show complete. WLED resumes after its realtime timeout."
+        message="Stopped sending. WLED resumes after its realtime timeout." if STOP.is_set() else ("Relay test complete. WLED resumes its previous mode." if is_relay_test else "Show complete. WLED resumes after its realtime timeout.")
         log_event("show_stopped" if STOP.is_set() else "show_complete",controllers=list(stats.values()))
         update_job(state="stopped" if STOP.is_set() else "complete",message=message,started=None)
     except Exception as e:
@@ -496,7 +573,7 @@ def start(c,source,start_at=None):
         if DISCOVERY_LOCK.locked(): raise ValueError("Wait for the WLED scan to finish.")
         require_targets(c)
         STOP.clear()
-        JOB.update(state="preparing",message="Checking WLED controllers…",started=None,source=source)
+        JOB.update(state="preparing",message="Checking WLED controllers…",started=None,source=source,total_seconds=RELAY_TEST_DURATION if source=="relay_test" else COUNTDOWN+c["duration"])
         THREAD=threading.Thread(target=worker,args=(copy.deepcopy(c),source,start_at),daemon=True)
         THREAD.start()
 
@@ -512,7 +589,7 @@ def scheduler():
                         updated=copy.deepcopy(SETTINGS); updated["armed"]=False
                         save_config(updated); SETTINGS=updated
                         JOB.update(state="error" if not is_busy() else JOB["state"],message="Scheduled countdown missed; disarmed.")
-                    elif now>=first-5 and not is_busy():
+                    elif now>=first-8 and not is_busy():
                         c=copy.deepcopy(SETTINGS); c["armed"]=False
                         save_config(c); SETTINGS=c
                         # Disarm before starting so a restart cannot replay the show.
@@ -601,6 +678,11 @@ class Handler(BaseHTTPRequestHandler):
                     if is_busy(): raise ValueError("Stop the live show before checking configuration.")
                     c=copy.deepcopy(SETTINGS)
                 return self.reply({"controllers":setup_checks(c)})
+            if path=="/api/relay-test":
+                with LOCK:
+                    if SETTINGS["armed"]: raise ValueError("Disarm the schedule before running a relay test.")
+                    start(relay_test_config(SETTINGS),"relay_test")
+                return self.reply(state())
             if path=="/api/run":
                 with LOCK:
                     if SETTINGS["armed"] and target_epoch(SETTINGS)-time.time()<COUNTDOWN+SETTINGS["duration"]+20:

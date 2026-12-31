@@ -353,6 +353,116 @@ class AppTests(unittest.TestCase):
             finally:
                 server.shutdown();thread.join()
 
+    def test_fast_white_flashes_stay_separate_and_inside_show(self):
+        for duration in (20,60,180):
+            for hold in (100,250,400):
+                for scope in engine.WHITE_SCOPES:
+                    peaks=engine.white_burst_times(duration,750,hold,scope)
+                    release=engine.white_burst_release(750,hold)
+                    self.assertTrue(all(b-a>=.75-1e-9 for a,b in zip(peaks,peaks[1:])))
+                    self.assertLessEqual(hold/1000+release+engine.WHITE_BURST_RISE,.75-.08+1e-9)
+                    for peak in peaks:
+                        self.assertLessEqual(peak+hold/1000+release,duration*.96+1e-9)
+                        self.assertEqual(engine.white_burst_mix(peak,duration,750,hold,scope),1)
+                    self.assertEqual(engine.white_burst_mix(duration*.96,duration,750,hold,scope),0)
+        self.assertGreater(len(engine.white_burst_times(60,750,100,"throughout")),
+                           len(engine.white_burst_times(60,1250,100,"throughout")))
+
+    def relay_config(self):
+        c=copy.deepcopy(self.c)
+        c["controllers"][0].update(name="Dig-Next-2",runs=[{"name":"Living room","count":87,"reverse":False}],relay_pixels=[86])
+        return c
+
+    def relay_payload(self):
+        payloads=self.setup_payloads(87)
+        cfg=payloads["/json/cfg"]
+        cfg["hw"]["led"]["ins"]=[{"start":0,"len":86,"type":30,"pin":[2]},{"start":86,"len":1,"type":40,"pin":[5]}]
+        cfg["if"]["live"]["dmx"]={"addr":1}
+        return payloads
+
+    def test_relay_config_migration_and_overlap(self):
+        c=self.relay_config()
+        self.assertEqual(app.validate(c),c)
+        old=copy.deepcopy(c)
+        for d in old["controllers"]: del d["relay_pixels"]
+        self.assertEqual(app.validate(old)["controllers"][0]["relay_pixels"],[])
+        c["controllers"][0]["hidden"]=[86]
+        with self.assertRaises(ValueError): app.validate(c)
+
+    def test_relay_held_on_across_countdown_color_white_and_fade(self):
+        c=self.relay_config()
+        c["white_interval_ms"]=750
+        c["white_scope"]="throughout"
+        for reverse in (True,False):
+            c["controllers"][0]["runs"][0]["reverse"]=reverse
+            for t in (0,.1,3,9.99,10,10.35,11.11,18,25,29.8,30):
+                _,data,runs=engine.render(c,t)[0]
+                self.assertEqual(len(data),261)
+                self.assertEqual(data[258:],bytes([255])*3)
+                self.assertLessEqual(max(data[:258]),int(255*.35))
+                preview=bytes.fromhex(runs[0]["rgb"])
+                self.assertEqual(preview[:3] if reverse else preview[-3:],bytes(3))
+                info=app.frame_stats(data,[86])
+                self.assertEqual(info["relays_on"],[86])
+                self.assertLessEqual(max(info["peak_rgb"]),int(255*.35))
+
+    def test_relay_steady_test_isolated_and_conservative(self):
+        c=self.relay_config()
+        c["controllers"][1].update(ip="127.0.0.2",enabled=True)
+        original=copy.deepcopy(c)
+        test=app.relay_test_config(c)
+        self.assertEqual(c,original)
+        self.assertEqual(app.require_targets(test),[test["controllers"][0]])
+        self.assertEqual(test["brightness"],20)
+        self.assertEqual(test["fps"],15)
+        self.assertEqual(test["white_bursts"],0)
+        for t,expected in ((0,(51,0,0)),(3.1,(0,51,0)),(6.1,(0,0,51)),(9.1,(51,30,11))):
+            _,data,_=engine.render_relay_test(test,t)[0]
+            self.assertEqual(data[:258],bytes(expected)*86)
+            self.assertEqual(data[258:],bytes([255])*3)
+        self.assertEqual(engine.RELAY_TEST_DURATION,12)
+
+    def test_relay_guard_blocks_unassigned_bad_mapping_and_off(self):
+        c=self.relay_config(); d=c["controllers"][0]; p=self.relay_payload(); state=p["/json/si"]["state"]; cfg=p["/json/cfg"]
+        self.assertEqual(app.relay_guard(d,cfg,state),[86])
+        for key,value in (("rlm",True),("mso",True),("offset",1)):
+            bad=copy.deepcopy(cfg);bad["if"]["live"][key]=value
+            with self.assertRaises(ValueError):app.relay_guard(d,bad,state)
+        bad=copy.deepcopy(cfg);bad["if"]["live"]["dmx"]["addr"]=4
+        with self.assertRaises(ValueError):app.relay_guard(d,bad,state)
+        bad=copy.deepcopy(cfg);bad["hw"]["led"]["ins"][0]["len"]=87
+        with self.assertRaises(ValueError):app.relay_guard(d,bad,state)
+        for bad_state in ({**state,"on":False},{**state,"lor":2}):
+            with self.assertRaises(ValueError):app.relay_guard(d,cfg,bad_state)
+        with self.assertRaises(ValueError):app.relay_guard(d,{},state)
+        with self.assertRaises(ValueError):app.relay_guard({**d,"relay_pixels":[]},cfg,state)
+        with patch.object(app,"read_wled_info",side_effect=lambda ip,to,path:p[path]):
+            self.assertTrue(app.check_one(d)["ok"])
+            self.assertFalse(app.check_one({**d,"relay_pixels":[]})["ok"])
+        with patch.object(app,"read_wled_info",side_effect=lambda ip,to,path:p[path]),patch.object(app,"log_event"):
+            result=app.setup_check_one({**d,"relay_pixels":[]},{d["ip"]})
+            self.assertEqual(result["status"],"error")
+            self.assertTrue(result["outputs"][-1]["binary"])
+
+    def test_relay_worker_sends_steady_data_and_stops(self):
+        c=app.relay_test_config(self.relay_config())
+        app.STOP.clear()
+        seen=[]
+        def send(sock,data,ip,seq):
+            seen.append(data)
+            app.STOP.set()
+            return seq
+        with patch.object(app,"connections",return_value=[{"ok":True}]),patch.object(app,"send_frame",side_effect=send),patch.object(app,"log_event") as log:
+            app.worker(c,"relay_test")
+        self.assertEqual(len(seen),1)
+        self.assertEqual(seen[0][:258],bytes([51,0,0])*86)
+        self.assertEqual(seen[0][258:],bytes([255])*3)
+        frame=next(a.kwargs for a in log.call_args_list if a.args[0]=="ddp_frame")
+        self.assertEqual(frame["relays_on"],[86])
+        self.assertEqual(frame["peak_rgb"],[51,0,0])
+        self.assertEqual(app.JOB["state"],"stopped")
+        app.STOP.clear()
+
     def test_target_timezone(self):
         self.c["target"]="2027-01-01T00:00"
         self.assertEqual(app.target_epoch(self.c),1798786800) # 2027-01-01 07:00 UTC (BC permanent daylight time)

@@ -11,6 +11,9 @@ SILVER = (195,225,255)
 WHITE = (255,255,255)
 WHITE_BURST_RELEASE = .42
 WHITE_BURST_RISE = .14
+WHITE_MIN_INTERVAL_MS = 750
+RELAY_TEST_DURATION = 12
+RELAY_TEST_COLORS = (("Red", (255,0,0)),("Green",(0,255,0)),("Blue",(0,0,255)),("Warm colour",(255,150,55)))
 # Shared defaults for newly created and older saved configurations.
 TUNING_DEFAULTS = {
     "white_bursts": 100, "white_interval_ms": 1250, "white_hold_ms": 250,
@@ -19,7 +22,7 @@ TUNING_DEFAULTS = {
 WHITE_SCOPES = ("opening", "opening_finale", "throughout")
 TUNING_RANGES = {
     "white_bursts": (0, 100, "White flash strength"),
-    "white_interval_ms": (1250, 5000, "White flash interval (ms)"),
+    "white_interval_ms": (WHITE_MIN_INTERVAL_MS, 5000, "White flash interval (ms)"),
     "white_hold_ms": (100, 400, "White flash hold (ms)"),
     "motion_speed": (50, 200, "Color animation speed"),
     "color_energy": (50, 150, "Color intensity"),
@@ -56,10 +59,17 @@ def smoothstep(v):
     v=clamp(v)
     return v*v*(3-2*v)
 
+def white_burst_release(interval_ms,hold_ms):
+    # Retain the original fade at normal settings and reserve at least 80 ms
+    # between full envelopes even at the fastest permitted cadence.
+    interval=max(WHITE_MIN_INTERVAL_MS,interval_ms)/1000
+    return min(WHITE_BURST_RELEASE,max(.05,interval-hold_ms/1000-WHITE_BURST_RISE-.08))
+
 @lru_cache(maxsize=128)
 def white_burst_times(duration, interval_ms=1250, hold_ms=250, scope="opening_finale"):
     """Full envelopes inside the selected phases, on one global time grid."""
-    interval=max(1250, interval_ms)/1000
+    interval=max(WHITE_MIN_INTERVAL_MS, interval_ms)/1000
+    release=white_burst_release(interval_ms,hold_ms)
     hold=hold_ms/1000
     windows=[(0, duration*.23)]
     if scope=="opening_finale":
@@ -70,7 +80,7 @@ def white_burst_times(duration, interval_ms=1250, hold_ms=250, scope="opening_fi
     for n in range(int(duration*.96/interval)+1):
         peak=n*interval
         left=max(0,peak-WHITE_BURST_RISE)
-        right=peak+hold+WHITE_BURST_RELEASE
+        right=peak+hold+release
         if any(left>=a-1e-9 and right<=b+1e-9 for a,b in windows):
             peaks.append(peak)
     return tuple(peaks)
@@ -79,13 +89,14 @@ def white_burst_mix(s, duration=60, interval_ms=1250, hold_ms=250, scope="openin
     """Synchronized white flashes with a brief hold and smooth fade."""
     if s < 0 or s >= duration*.96: return 0
     hold=hold_ms/1000
+    release=white_burst_release(interval_ms,hold_ms)
     for center in white_burst_times(duration,interval_ms,hold_ms,scope):
         age=s-center
         if center>0 and -WHITE_BURST_RISE <= age < 0:
             return smoothstep(1+age/WHITE_BURST_RISE)
         if 0 <= age < hold: return 1
-        if hold <= age < hold+WHITE_BURST_RELEASE:
-            return 1-smoothstep((age-hold)/WHITE_BURST_RELEASE)
+        if hold <= age < hold+release:
+            return 1-smoothstep((age-hold)/release)
     return 0
 
 def color_at(t, duration, x, row, motion_speed=125):
@@ -148,7 +159,13 @@ def color_at(t, duration, x, row, motion_speed=125):
     ring=pulse(abs(x-center),(local*.48)%1.0,.035)
     return tuple(c*fade for c in blend((GOLD,wave), (SILVER,.78*wave2+.35*ring)))
 
-def render(config,t):
+def relay_test_phase(t):
+    return RELAY_TEST_COLORS[min(len(RELAY_TEST_COLORS)-1,max(0,int(t/3)))][0]
+
+def render_relay_test(config,t):
+    return render(config,t,solid=RELAY_TEST_COLORS[min(len(RELAY_TEST_COLORS)-1,max(0,int(t/3)))][1])
+
+def render(config,t,solid=None):
     """Return one RGB byte buffer per enabled controller and its visual run data."""
     result=[]
     row=0
@@ -162,12 +179,20 @@ def render(config,t):
         data=bytearray()
         runs=[]
         hidden=set(controller["hidden"])
+        relays=set(controller.get("relay_pixels",[]))
         for run in controller["runs"]:
             start=len(data)//3
             indexes=positions(run["count"],run["reverse"])
             for i,x in enumerate(indexes):
+                if start+i in relays:
+                    # Verified binary outputs are control channels, not lights.
+                    # ON stays full and constant, even when the visible strip fades.
+                    data.extend((255,255,255))
+                    continue
                 if start+i in hidden:
                     color=(0,0,0)
+                elif solid is not None:
+                    color=solid
                 elif white>=1:
                     color=WHITE
                 else:
@@ -175,7 +200,11 @@ def render(config,t):
                     color=tuple(min(255,c*energy)*(1-white)+255*white for c in base)
                 data.extend(int(max(0,min(255,v*scale))) for v in color)
             # Preview visually left-to-right, regardless of data transmission direction.
-            raw=data[start*3:]
+            raw=bytearray(data[start*3:])
+            for index in relays:
+                if start<=index<start+run["count"]:
+                    offset=(index-start)*3
+                    raw[offset:offset+3]=bytes(3)
             if run["reverse"]:
                 raw=b"".join(raw[i:i+3] for i in range(len(raw)-3,-1,-3))
             runs.append({"name":run["name"],"count":run["count"],"rgb":bytes(raw).hex()})
