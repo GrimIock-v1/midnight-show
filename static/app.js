@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const clone=x=>JSON.parse(JSON.stringify(x));
 let cfg, draft, status, dirty=false, previewT=0, playing=false, lastTick=0, lastFetch=0, inFlight=false, pendingFrame=false, latestFrame=null, serverSkew=0, toastTimer, statusBusy=false, actionBusy=false;
-let confirmResolve, scanDevices=[];
+let confirmResolve, scanDevices=[], logBusy=false, diagBusy=false;
 $("confirm").addEventListener("close",()=>{if(confirmResolve){confirmResolve($("confirm").returnValue==="go");confirmResolve=null}});
 function ask(title,text,go){$("confirmTitle").textContent=title;$("confirmText").textContent=text;$("confirmGo").textContent=go;$("confirm").returnValue="cancel";$("confirm").showModal();return new Promise(resolve=>{confirmResolve=resolve})}
 function toast(message,error=false){clearTimeout(toastTimer);$("toast").textContent=message;$("toast").classList.toggle("error",error);$("toast").hidden=false;toastTimer=setTimeout(()=>$("toast").hidden=true,6000)}
@@ -138,6 +138,35 @@ function updateClock(){if(!status)return;const now=Date.now()+serverSkew;
  if(delta<0)$("until").textContent="Countdown time has passed";else{const n=Math.floor(delta),d=Math.floor(n/86400),h=Math.floor(n%86400/3600),m=Math.floor(n%3600/60),s=n%60;$("until").textContent=(d?d+"d ":"")+String(h).padStart(2,"0")+"h "+String(m).padStart(2,"0")+"m "+String(s).padStart(2,"0")+"s until countdown";}
  if(status.job.state==="running"){$("liveProgressBar").style.width=Math.max(0,Math.min(100,(now/1000-status.job.started)/total()*100))+"%"}
 }
+async function refreshLogs(force=false){
+ if(logBusy||(!force&&!$("diagnostics").open))return;
+ logBusy=true;
+ try{
+  const r=await api("/api/logs"),area=$("liveLogs"),value=r.logs.join("\n");
+  if(area.value!==value&&(force||document.activeElement!==area)){area.value=value;area.scrollTop=area.scrollHeight}
+ }catch(e){$("diagStatus").textContent="Logs unavailable: "+e.message}
+ finally{logBusy=false}
+}
+$("diagnostics").addEventListener("toggle",()=>refreshLogs());
+$("readWledStatus").onclick=async()=>{
+ if(diagBusy)return;
+ diagBusy=true;$("readWledStatus").disabled=true;$("diagStatus").textContent="Reading enabled WLED controllers…";
+ try{
+  const r=await api("/api/diagnostics",{});
+  const reachable=r.controllers.filter(d=>d.reachable).length;
+  $("diagStatus").textContent="Read "+reachable+" of "+r.controllers.length+" controllers. See wled_status entries below.";
+  await refreshLogs(true);
+ }catch(e){$("diagStatus").textContent=e.message}
+ finally{diagBusy=false;$("readWledStatus").disabled=false}
+};
+$("copyLogs").onclick=async()=>{
+ await refreshLogs(true);
+ const area=$("liveLogs");
+ if(!area.value){$("diagStatus").textContent="No logs yet.";return}
+ try{await navigator.clipboard.writeText(area.value);$("diagStatus").textContent="Logs copied."}
+ catch{area.focus();area.select();try{if(document.execCommand("copy")){$("diagStatus").textContent="Logs copied.";return}}catch{}$("diagStatus").textContent="Logs selected. Use your device’s Copy command."}
+};
+setInterval(refreshLogs,1500);
 function total(){return 10+(cfg?.duration??60)}
 function updateTimeline(){const timeline=$("timeline");timeline.replaceChildren(...[[10,"#f5b74e"],[cfg.duration*.23,"#bd69fb"],[cfg.duration*.25,"#46dbe1"],[cfg.duration*.26,"#4e7cf4"],[cfg.duration*.26,"#f5d9a2"]].map(([n,c])=>{const a=el("div");a.style.flex=n;a.style.background=c;return a}));$("scrub").max=total();const dev=cfg.controllers.filter(d=>d.enabled),count=dev.reduce((s,d)=>s+d.runs.reduce((a,r)=>a+r.count,0),0);$("previewSummary").textContent=count+" pixels · "+dev.length+" controller"+(dev.length!==1?"s":"")+" · no commands sent"}
 $("play").onclick=()=>{if(previewT>=total())previewT=0;playing=!playing;$("play").textContent=playing?"❚❚ Pause":"▶ Play";lastTick=performance.now();requestFrame(true)};

@@ -227,6 +227,42 @@ class AppTests(unittest.TestCase):
                 with self.assertRaises(ValueError): app.start(self.c,"test")
             self.assertEqual(mock.call_count,6)
 
+    def test_87_pixel_controller_generates_color(self):
+        self.c["controllers"][0]["enabled"]=False
+        self.c["controllers"][1].update(name="Dig-Next-2",ip="127.0.0.1",enabled=True,
+            runs=[{"name":"Living room","count":87,"reverse":False}])
+        self.c["white_scope"]="throughout"
+        self.c["white_bursts"]=0
+        for t in (1,11,17,22,26,29):
+            _,data,_=engine.render(self.c,t)[0]
+            stats=app.frame_stats(data)
+            self.assertEqual(len(data),261)
+            self.assertEqual(stats["pixels"],87)
+            self.assertGreater(stats["colored"],0)
+            self.assertLessEqual(max(stats["peak_rgb"]),int(255*.35))
+            packet=list(engine.ddp_packets(data))[0]
+            self.assertEqual(len(packet),271)
+            self.assertEqual(packet[10:],data)
+        self.c["white_bursts"]=100
+        self.assertEqual(app.frame_stats(engine.render(self.c,10)[0][1])["colored"],0)
+
+    def test_diagnostic_status_reports_read_only_fields(self):
+        payload={"info":{"ver":"0.15","leds":{"count":87,"fps":23,"rgbw":True,"pwr":100,"maxpwr":5000},
+                         "live":True,"lm":"DDP","lip":"10.0.0.48","wifi":{"rssi":-62},"uptime":120},
+                 "state":{"bri":45,"on":True,"lor":0}}
+        with patch.object(app,"read_wled_info",return_value=payload) as read,patch.object(app,"log_event") as log:
+            result=app.diagnostic_one(self.c["controllers"][0])
+            read.assert_called_once_with("127.0.0.1",2.0,"/json/si")
+            self.assertTrue(result["live"])
+            self.assertEqual(result["brightness"],45)
+            self.assertEqual(result["pixels"],87)
+            self.assertEqual(result["live_override"],0)
+            self.assertEqual(result["rssi"],-62)
+            self.assertEqual(result["source_ip"],"10.0.0.48")
+            log.assert_called_once_with("wled_status",**result)
+        with patch.object(app,"read_wled_info",side_effect=TimeoutError),patch.object(app,"log_event"):
+            self.assertFalse(app.diagnostic_one(self.c["controllers"][0])["reachable"])
+
     def test_target_timezone(self):
         self.c["target"]="2027-01-01T00:00"
         self.assertEqual(app.target_epoch(self.c),1798786800) # 2027-01-01 07:00 UTC (BC permanent daylight time)
@@ -244,8 +280,14 @@ class AppTests(unittest.TestCase):
             calls.append((ip,len(data)))
             app.STOP.set()
             return seq
-        with patch.object(app,"connections",return_value=[{"ok":True}]),patch.object(app,"send_frame",side_effect=fake_send):
+        with patch.object(app,"connections",return_value=[{"ok":True}]),patch.object(app,"send_frame",side_effect=fake_send),patch.object(app,"log_event") as log:
             app.worker(self.c,"test")
+        frame=next(c.kwargs for c in log.call_args_list if c.args[0]=="ddp_frame")
+        self.assertEqual(frame["frames_sent"],1)
+        self.assertEqual(frame["colored_frames_sent"],1)
+        self.assertEqual(frame["pixels"],384)
+        self.assertEqual(frame["datagrams_sent"],1)
+        self.assertGreater(frame["colored"],0)
         self.assertEqual(calls,[("127.0.0.1",1152)])
         self.assertEqual(app.JOB["state"],"stopped")
         app.STOP.clear()

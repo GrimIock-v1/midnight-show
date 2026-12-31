@@ -87,6 +87,11 @@ Preview and live streaming share the same Python animation engine. The preview n
 
 ## Troubleshooting
 
+Open **Troubleshooting & logs** under Live controls. The log reports the result of each controller check, then per-controller DDP frame, coloured-frame and UDP datagram counts, current phase, lit and coloured pixels, and peak RGB channel bytes at phase boundaries and about every five seconds. These are the actual bytes submitted to the network, not delivery confirmations. The log is also printed to the Docker container output (Unraid Docker tab → container icon → Logs). In-memory logs retain the last 200 events until the container restarts.
+
+While a live test is running, click **Read WLED status**. The app queries the configured, enabled controllers' read-only `/json/si` endpoint and logs realtime mode, source IP, logical LED count, WLED brightness (0–255), live override, Wi-Fi RSSI, firmware version and other available fields. `null` means a firmware did not supply that field. `live:true` with the expected source and DDP mode suggests reception, but cannot establish whether every packet arrived. If coloured pixels are being sent but the strip only shows white flashes, check WLED brightness, realtime override (normally 0), other senders, configured LED count/type, and power settings. Test one device at a time at conservative brightness and try 10–15 FPS before raising it. Use **Copy logs** to share the result for troubleshooting. The diagnostic read never changes WLED settings or sends pixel data.
+
+
 ```sh
 docker logs -f midnight-show
 docker inspect --format '{{.State.Health.Status}}' midnight-show

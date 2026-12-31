@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 import urllib.request
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,6 +29,8 @@ LOCAL_NETS=[ipaddress.ip_network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.
 DISCOVERY_LOCK=threading.Lock()
 SCAN_WORKERS=24
 SCAN_TIMEOUT=1.2
+LOGS=deque(maxlen=200)
+DIAGNOSTIC_LOCK=threading.Lock()
 
 def default_config():
     year=dt.datetime.now(ZoneInfo(TZ)).year+1
@@ -144,12 +147,12 @@ def discovery_network(value):
         raise ValueError("Scan a private IPv4 subnet of /24 or smaller (up to 256 addresses).")
     return network
 
-def read_wled_info(ip,timeout):
+def read_wled_info(ip,timeout,path="/json/info"):
     # A single read-only HTTP request to a numeric address, never following
     # redirects, forwarding credentials, resolving names or using a proxy.
     connection=http.client.HTTPConnection(ip,80,timeout=timeout)
     try:
-        connection.request("GET","/json/info",headers={"Connection":"close"})
+        connection.request("GET",path,headers={"Connection":"close"})
         response=connection.getresponse()
         if response.status!=200:
             raise ValueError("WLED info unavailable.")
@@ -226,6 +229,49 @@ def connections(c):
     with ThreadPoolExecutor(max_workers=min(8,len(devices))) as pool:
         return list(pool.map(check_one,devices))
 
+def log_event(event, **fields):
+    # Keep the same bounded, readable events in the UI and Docker stdout.
+    line=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")+" "+event+" "+json.dumps(fields,ensure_ascii=True,separators=(",",":"))
+    with LOCK:
+        LOGS.append(line)
+        print(line,flush=True)
+
+def frame_stats(data):
+    """Snapshot of actual RGB bytes passed to the DDP sender, not a preview."""
+    lit=colored=0
+    for r,g,b in zip(data[0::3],data[1::3],data[2::3]):
+        lit+=bool(r or g or b)
+        colored+=r!=g or g!=b
+    return {"pixels":len(data)//3,"lit":lit,"colored":colored,
+            "peak_rgb":[max(data[i::3],default=0) for i in range(3)]}
+
+def diagnostic_one(d):
+    """GET only: WLED can report realtime mode/source, but not a DDP ACK."""
+    result={"name":d["name"],"ip":d["ip"],"expected_pixels":sum(r["count"] for r in d["runs"])}
+    try:
+        payload=read_wled_info(d["ip"],2.0,"/json/si")
+        info=payload["info"]; state=payload["state"]
+        leds=info.get("leds",{}); wifi=info.get("wifi",{})
+        result.update(reachable=True,pixels=leds.get("count"),version=info.get("ver"),
+                      live=info.get("live"),live_mode=info.get("lm"),source_ip=info.get("lip"),
+                      brightness=state.get("bri"),on=state.get("on"),live_override=state.get("lor"),
+                      rssi=wifi.get("rssi"),wled_fps=leds.get("fps"),uptime=info.get("uptime"),
+                      rgbw=leds.get("rgbw"),power_ma=leds.get("pwr"),max_power_ma=leds.get("maxpwr"))
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,http.client.HTTPException) as e:
+        result.update(reachable=False,error=type(e).__name__)
+    log_event("wled_status",**result)
+    return result
+
+def diagnostics(c):
+    devices=require_targets(c)
+    if not DIAGNOSTIC_LOCK.acquire(blocking=False):
+        raise ValueError("A WLED status check is already running.")
+    try:
+        with ThreadPoolExecutor(max_workers=min(8,len(devices))) as pool:
+            return list(pool.map(diagnostic_one,devices))
+    finally:
+        DIAGNOSTIC_LOCK.release()
+
 def update_job(**values):
     with LOCK: JOB.update(values)
 
@@ -233,16 +279,23 @@ def is_busy():
     return JOB["state"] in ("preparing","waiting","running","stopping")
 
 def worker(c,source,start_at=None):
+    stats={}
     try:
+        log_event("show_start",source=source,brightness=c["brightness"],fps=c["fps"],duration=c["duration"],
+                  white_bursts=c.get("white_bursts"),white_scope=c.get("white_scope"),
+                  controllers=[{"name":d["name"],"ip":d["ip"],"pixels":sum(r["count"] for r in d["runs"])} for d in c["controllers"] if d["enabled"]])
         checks=connections(c)
+        for check in checks: log_event("controller_check",**check)
         failures=[d["name"]+": "+d["message"] for d in checks if not d["ok"]]
         if failures: raise ValueError(" | ".join(failures))
         if STOP.is_set():
+            log_event("show_stopped",reason="Cancelled before streaming")
             update_job(state="stopped",message="Cancelled. No frames sent.",started=None); return
         if start_at is not None:
             update_job(state="waiting",message="Controllers verified. Waiting for countdown.")
             while time.time()<start_at:
                 if STOP.wait(min(.15,max(0,start_at-time.time()))):
+                    log_event("show_stopped",reason="Cancelled before countdown")
                     update_job(state="stopped",message="Cancelled. No frames sent.",started=None); return
         total=COUNTDOWN+c["duration"]
         initial=max(0,time.time()-start_at) if start_at is not None else 0
@@ -250,19 +303,41 @@ def worker(c,source,start_at=None):
         base=time.monotonic()-initial
         update_job(state="running",message="Streaming DDP to WLED",started=time.time()-initial)
         sequences={}
+        last_report=-5
+        last_phase=None
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
             frame=0
             while not STOP.is_set():
                 elapsed=time.monotonic()-base
                 if elapsed>=total: break
+                current_phase=phase(elapsed,c["duration"])
+                report=current_phase!=last_phase or elapsed-last_report>=5
                 for d,data,_ in render(c,elapsed):
                     ip=d["ip"]
-                    sequences[ip]=send_frame(sock,data,ip,sequences.get(ip,1))
+                    item=stats.setdefault(ip,{"name":d["name"],"ip":ip,"frames_sent":0,"datagrams_sent":0,"colored_frames_sent":0})
+                    try:
+                        sequences[ip]=send_frame(sock,data,ip,sequences.get(ip,1))
+                    except OSError as e:
+                        log_event("ddp_send_error",name=d["name"],ip=ip,error=str(e))
+                        raise
+                    item["frames_sent"]+=1
+                    # Count a frame as coloured if any RGB triplet differs,
+                    # even if the periodic snapshot happens to hit a white flash.
+                    item["colored_frames_sent"]+=bool(data[0::3]!=data[1::3] or data[1::3]!=data[2::3])
+                    item["datagrams_sent"]+=(len(data)+1439)//1440
+                    if report:
+                        log_event("ddp_frame",elapsed_s=round(elapsed,2),phase=current_phase,
+                                  **item,**frame_stats(data),target_frame=frame)
+                if report:
+                    last_report=elapsed
+                    last_phase=current_phase
                 frame=max(frame+1,int(elapsed*c["fps"])+1)
                 STOP.wait(max(0,base+frame/c["fps"]-time.monotonic()))
         message="Stopped sending. WLED resumes after its realtime timeout." if STOP.is_set() else "Show complete. WLED resumes after its realtime timeout."
+        log_event("show_stopped" if STOP.is_set() else "show_complete",controllers=list(stats.values()))
         update_job(state="stopped" if STOP.is_set() else "complete",message=message,started=None)
     except Exception as e:
+        log_event("show_error",error=str(e),controllers=list(stats.values()))
         update_job(state="error",message=str(e)+" No further frames will be sent.",started=None)
 
 def start(c,source,start_at=None):
@@ -305,7 +380,7 @@ def state():
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,format,*args):
-        if not self.path.startswith(("/api/preview","/api/status")): super().log_message(format,*args)
+        if not self.path.startswith(("/api/preview","/api/status","/api/logs")): super().log_message(format,*args)
     def reply(self,obj,status=200):
         data=json.dumps(obj,separators=(",",":")).encode()
         self.send_response(status)
@@ -319,6 +394,9 @@ class Handler(BaseHTTPRequestHandler):
         parts=urlsplit(self.path)
         try:
             if parts.path=="/api/status": return self.reply(state())
+            if parts.path=="/api/logs":
+                with LOCK: logs=list(LOGS)
+                return self.reply({"logs":logs})
             if parts.path=="/api/preview":
                 with LOCK: c=copy.deepcopy(SETTINGS)
                 t=float(parse_qs(parts.query).get("t",["0"])[0])
@@ -363,6 +441,9 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/api/check":
                 with LOCK: c=copy.deepcopy(SETTINGS)
                 return self.reply({"checks":connections(c)})
+            if path=="/api/diagnostics":
+                with LOCK: c=copy.deepcopy(SETTINGS)
+                return self.reply({"controllers":diagnostics(c)})
             if path=="/api/run":
                 with LOCK:
                     if SETTINGS["armed"] and target_epoch(SETTINGS)-time.time()<COUNTDOWN+SETTINGS["duration"]+20:
@@ -394,5 +475,5 @@ if __name__=="__main__":
     SETTINGS=load_config()
     threading.Thread(target=scheduler,daemon=True).start()
     port=int(os.environ.get("PORT","8099"))
-    print(f"Midnight Show listening on :{port}",flush=True)
+    log_event("server_started",port=port)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

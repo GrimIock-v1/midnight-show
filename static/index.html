@@ -24,6 +24,13 @@
 <div class="button-grid"><button id="check">Check connections</button><button id="run" class="primary">▶ Test on lights</button><button id="stop" class="danger" disabled>■ Stop show</button></div>
 <p class="small">Testing sends real pixel data to all enabled controllers, including white bursts if enabled. Preview does not.</p>
 <div id="checkResults" class="checks" aria-live="polite"></div>
+<details class="diagnostics" id="diagnostics">
+<summary>Troubleshooting &amp; logs</summary>
+<p class="small">Read WLED status while the show is running to check realtime reception and brightness. DDP send counts are not delivery acknowledgements.</p>
+<div class="diag-actions"><button id="readWledStatus" type="button">Read WLED status</button><button id="copyLogs" type="button">Copy logs</button></div>
+<p id="diagStatus" class="small" role="status"></p>
+<textarea id="liveLogs" rows="10" readonly aria-label="Midnight Show diagnostic logs" spellcheck="false" placeholder="Log events will appear here when the show starts."></textarea>
+</details>
 <hr>
 <div class="section-head compact"><div><h3>Schedule</h3><p>One-time automatic trigger</p></div><span id="armedBadge" class="pill"><i></i> Disarmed</span></div>
 <label>Celebration begins<input id="target" type="datetime-local"></label>

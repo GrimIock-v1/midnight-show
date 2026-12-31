@@ -17,3 +17,10 @@
 .scan-assign{width:auto;max-width:200px}
 @media(max-width:680px){.scan-row{align-items:stretch;flex-direction:column}.scan-actions{justify-content:flex-start}.scan-assign{flex:1;max-width:none;min-width:120px}}
 @media(max-width:400px){.discovery-search{flex-direction:column;gap:8px}.discovery-search label{width:100%;max-width:none}.discovery-search button{margin-top:0;width:100%}}
+
+.diagnostics{margin-top:14px;border:1px solid var(--stroke);border-radius:9px;padding:10px;background:var(--panel2)}
+.diagnostics summary{cursor:pointer;font-weight:650;font-size:13px;color:var(--text)}
+.diagnostics p{margin-top:9px}
+.diag-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+.diag-actions button{flex:1;font-size:12px;padding:8px 9px}
+.diagnostics textarea{display:block;width:100%;resize:vertical;min-height:105px;margin-top:10px;background:#080e17;border:1px solid var(--stroke);border-radius:7px;color:#c4d0e0;padding:8px;font:11px/1.5 ui-monospace,monospace;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
