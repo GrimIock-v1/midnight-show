@@ -32,13 +32,13 @@ class EngineTests(unittest.TestCase):
         self.c["controllers"][1]["enabled"]=True
         self.c["controllers"][1]["hidden"]=[3]
         white=bytes([int(255*.35)])*3
-        for peak in engine.WHITE_BURST_TIMES:
+        for peak in engine.white_burst_times(self.c['duration']):
             for controller,data,runs in engine.render(self.c,engine.COUNTDOWN+peak+.08):
                 for index in range(len(data)//3):
                     expected=bytes(3) if index in controller["hidden"] else white
                     self.assertEqual(data[index*3:index*3+3],expected)
         # In the gaps and when disabled, there is a real colour pattern, not white.
-        for t in (engine.COUNTDOWN+1.1,engine.COUNTDOWN+2.95):
+        for t in (engine.COUNTDOWN+.95,engine.COUNTDOWN+2.18):
             self.assertGreater(len(set(engine.render(self.c,t)[0][1])),5)
         self.c["white_bursts"]=0
         d=engine.render(self.c,engine.COUNTDOWN+.08)[0][1]
@@ -46,15 +46,54 @@ class EngineTests(unittest.TestCase):
         self.assertLessEqual(max(d),int(255*.35))
 
     def test_white_burst_spacing_and_fade(self):
-        values=[engine.white_burst_mix(n/40) for n in range(5*40)]
-        starts=[i/40 for i,v in enumerate(values) if v>.5 and (i==0 or values[i-1]<=.5)]
-        self.assertEqual(len(starts),3)
-        self.assertTrue(all(b-a>1.7 for a,b in zip(starts,starts[1:])))
+        peaks=engine.white_burst_times(60)
+        self.assertGreater(len(peaks),15)
+        self.assertEqual(peaks[0],0)
+        self.assertTrue(all(b-a>=1.25 for a,b in zip(peaks,peaks[1:])))
         self.assertEqual(engine.white_burst_mix(0),1)
-        self.assertEqual(engine.white_burst_mix(5),0)
         self.assertEqual(engine.white_burst_mix(-.01),0)
         self.assertGreater(engine.white_burst_mix(.4),0)
         self.assertLess(engine.white_burst_mix(.4),1)
+        self.assertEqual(engine.white_burst_mix(.9),0)
+        self.assertEqual(engine.white_burst_mix(30),0)
+        self.assertEqual(engine.white_burst_mix(60*.96),0)
+        for duration in (20,60,180):
+            for interval in (1250,2500,5000):
+                for hold in (100,250,400):
+                    for scope in engine.WHITE_SCOPES:
+                        peaks=engine.white_burst_times(duration,interval,hold,scope)
+                        self.assertEqual(peaks[0],0)
+                        self.assertTrue(all(b-a>=interval/1000-1e-9 for a,b in zip(peaks,peaks[1:])))
+                        for peak in peaks:
+                            self.assertLessEqual(peak+hold/1000+engine.WHITE_BURST_RELEASE,duration*.96+1e-9)
+                            if scope=="opening":
+                                self.assertLessEqual(peak+hold/1000+engine.WHITE_BURST_RELEASE,duration*.23+1e-9)
+                            elif scope=="opening_finale":
+                                self.assertTrue(peak+hold/1000+engine.WHITE_BURST_RELEASE<=duration*.23+1e-9 or peak-engine.WHITE_BURST_RISE>=duration*.74-1e-9)
+                        self.assertEqual(engine.white_burst_mix(duration*.96,duration,interval,hold,scope),0)
+
+    def test_tuning_changes_render(self):
+        self.assertGreater(len(engine.white_burst_times(60,scope="throughout")),len(engine.white_burst_times(60)))
+        self.assertGreater(len(engine.white_burst_times(60)),len(engine.white_burst_times(60,scope="opening")))
+        self.assertGreater(len(engine.white_burst_times(60)),len(engine.white_burst_times(60,5000)))
+        self.assertEqual(engine.white_burst_mix(.35,hold_ms=400),1)
+        self.assertLess(engine.white_burst_mix(.35,hold_ms=100),1)
+        self.c["white_scope"]="throughout"
+        self.assertEqual(engine.render(self.c,40)[0][1],bytes([int(255*.35)])*(384*3))
+        self.c["white_bursts"]=0
+        self.c["motion_speed"]=50
+        a=engine.render(self.c,30)[0][1]
+        countdown=engine.render(self.c,5)[0][1]
+        self.c["motion_speed"]=200
+        self.assertNotEqual(engine.render(self.c,30)[0][1],a)
+        self.assertEqual(engine.render(self.c,5)[0][1],countdown)
+        self.c["color_energy"]=50
+        a=engine.render(self.c,30)[0][1]
+        self.c["color_energy"]=150
+        b=engine.render(self.c,30)[0][1]
+        self.assertGreater(sum(b),sum(a))
+        self.assertLessEqual(max(b),int(255*.35))
+        self.assertEqual(engine.render(self.c,70)[0][1],bytes(384*3))
 
     def test_hidden_and_reverse(self):
         self.c["controllers"][0]["hidden"]=[67,258]
@@ -98,11 +137,20 @@ class AppTests(unittest.TestCase):
         for key,value in (("brightness",101),("fps",0),("duration",10),("timezone","Bogus/TZ")):
             c=copy.deepcopy(self.c);c[key]=value
             with self.assertRaises(ValueError):app.validate(c)
-        c=copy.deepcopy(self.c);del c["white_bursts"]
-        self.assertEqual(app.validate(c)["white_bursts"],100)
-        c=copy.deepcopy(self.c);c["white_bursts"]=0
-        self.assertEqual(app.validate(c)["white_bursts"],0)
-        c["white_bursts"]=101
+        c=copy.deepcopy(self.c)
+        for key in engine.TUNING_DEFAULTS: del c[key]
+        self.assertEqual(app.validate(c),self.c)
+        for key,(low,high,_) in engine.TUNING_RANGES.items():
+            for bad in (low-1,high+1,True,"100"):
+                c=copy.deepcopy(self.c);c[key]=bad
+                with self.assertRaises(ValueError):app.validate(c)
+            for valid in (low,high):
+                c=copy.deepcopy(self.c);c[key]=valid
+                self.assertEqual(app.validate(c)[key],valid)
+        for valid in engine.WHITE_SCOPES:
+            c=copy.deepcopy(self.c);c["white_scope"]=valid
+            self.assertEqual(app.validate(c)["white_scope"],valid)
+        c=copy.deepcopy(self.c);c["white_scope"]="invalid"
         with self.assertRaises(ValueError):app.validate(c)
         c=copy.deepcopy(self.c);c["controllers"][0]["ip"]="8.8.8.8"
         with self.assertRaises(ValueError):app.validate(c)

@@ -9,13 +9,20 @@ function toast(message,error=false){clearTimeout(toastTimer);$("toast").textCont
 async function api(path,body){const r=await fetch(path,body===undefined?{cache:"no-store"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw Error(j.error||"Request failed");return j}
 function el(tag,props={},children=[]){const node=document.createElement(tag);for(const [k,v] of Object.entries(props)){if(k==="class")node.className=v;else if(k==="text")node.textContent=v;else if(k.startsWith("on"))node.addEventListener(k.slice(2),v);else if(k==="disabled"||k==="checked")node[k]=v;else node.setAttribute(k,v)}for(const child of children)node.append(child);return node}
 function label(title,input){return el("label",{},[el("span",{text:title}),input])}
-function setDirty(){dirty=true;$("dirty").hidden=false;$("saveStatus").textContent="Save to update the preview and live output.";buttons()}
+const numericFields=["brightness","white_bursts","duration","fps","white_interval_ms","white_hold_ms","motion_speed","color_energy"];
+function setDirty(){dirty=true;$("dirty").hidden=false;$("saveStatus").textContent=$("tuningStatus").textContent="Save to update the preview and live output.";buttons()}
 function setPill(id,text,kind=""){const n=$(id);n.className="pill "+kind;n.replaceChildren(el("i"),document.createTextNode(text))}
 function fmtTime(seconds){const n=Math.max(0,Math.floor(seconds));return Math.floor(n/60)+":"+String(n%60).padStart(2,"0")}
-function renderForm(){for(const key of ["brightness","white_bursts","duration","fps","target","timezone"])$(key).value=draft[key];updateValues();renderControllers();buttons()}
-function updateValues(){$("brightnessVal").textContent=draft.brightness+"%";$("whiteBurstsVal").textContent=draft.white_bursts+"%";$("durationVal").textContent=draft.duration+"s";$("fpsVal").textContent=draft.fps+" FPS"}
+function renderForm(){for(const key of [...numericFields,"white_scope","target","timezone"])$(key).value=draft[key];updateValues();renderControllers();buttons()}
+function updateValues(){$("brightnessVal").textContent=draft.brightness+"%";$("whiteBurstsVal").textContent=draft.white_bursts+"%";$("durationVal").textContent=draft.duration+"s";$("fpsVal").textContent=draft.fps+" FPS";$("whiteIntervalVal").textContent=draft.white_interval_ms/1000+"s";$("whiteHoldVal").textContent=draft.white_hold_ms+"ms";$("motionSpeedVal").textContent=draft.motion_speed+"%";$("colorEnergyVal").textContent=draft.color_energy+"%";
+ const d=draft.duration,interval=draft.white_interval_ms/1000,hold=draft.white_hold_ms/1000;
+ const windows=draft.white_scope==="throughout"?[[0,d*.96]]:draft.white_scope==="opening_finale"?[[0,d*.23],[d*.74,d*.96]]:[[0,d*.23]];
+ let count=0;for(let n=0;n<=Math.floor(d*.96/interval);n++){const peak=n*interval;if(windows.some(([a,b])=>Math.max(0,peak-.14)>=a-1e-9&&peak+hold+.42<=b+1e-9))count++}
+ $("flashCount").textContent=draft.white_bursts?count+" synchronized flashes per show.":"White flashes disabled.";
+}
 function updateField(obj,key,val){obj[key]=val;setDirty()}
-for(const k of ["brightness","white_bursts","duration","fps"]){$(k).addEventListener("input",()=>{updateField(draft,k,Number($(k).value));updateValues()})}
+for(const k of numericFields){$(k).addEventListener("input",()=>{updateField(draft,k,Number($(k).value));updateValues()})}
+$("white_scope").addEventListener("change",()=>{updateField(draft,"white_scope",$("white_scope").value);updateValues()});
 for(const k of ["target","timezone"]){$(k).addEventListener("input",()=>updateField(draft,k,$(k).value))}
 function renderControllers(){const list=$("controllerList");list.replaceChildren();
  draft.controllers.forEach((d,di)=>{
@@ -41,16 +48,16 @@ function renderControllers(){const list=$("controllerList");list.replaceChildren
 $("addController").onclick=()=>{draft.controllers.push({name:"New controller",ip:"",enabled:false,hidden:[],runs:[{name:"New run",count:50,reverse:false}]});setDirty();renderControllers()};
 function busy(){return status&&["preparing","running","waiting","stopping"].includes(status.job.state)}
 function buttons(){if(!cfg)return;const locked=busy()||cfg.armed||actionBusy;
- $("save").disabled=!dirty||locked;$("check").disabled=dirty||busy()||actionBusy;$("run").disabled=dirty||busy()||actionBusy;
+ $("save").disabled=$("saveTuning").disabled=!dirty||locked;$("check").disabled=dirty||busy()||actionBusy;$("run").disabled=dirty||busy()||actionBusy;
  $("stop").disabled=!busy()||status.job.state==="stopping"||actionBusy;
  $("arm").disabled=actionBusy||(!cfg.armed&&(dirty||busy()));$("arm").textContent=cfg.armed?"Disarm scheduled show":"Arm midnight show";$("arm").className=(cfg.armed?"danger":"primary")+" full";
  $("addController").disabled=locked||draft.controllers.length>=8;
- for(const n of document.querySelectorAll(".settings-grid input,.device input,#target,#timezone"))n.disabled=locked;
+ for(const n of document.querySelectorAll(".settings-grid input,.settings-grid select,.device input,#target,#timezone"))n.disabled=locked;
  for(const n of document.querySelectorAll(".device button")){if(locked){if(!n.disabled)n.dataset.locked="1";n.disabled=true}else if(n.dataset.locked){n.disabled=false;delete n.dataset.locked}}
 }
 function applyState(s,replace=false){
  serverSkew=s.server_time*1000-Date.now();status=s;cfg=s.config;
- if(!draft||replace){draft=clone(cfg);dirty=false;$("dirty").hidden=true;$("saveStatus").textContent="";renderForm();updateTimeline();previewT=Math.min(previewT,total());requestFrame(true)}
+ if(!draft||replace){draft=clone(cfg);dirty=false;$("dirty").hidden=true;$("saveStatus").textContent=$("tuningStatus").textContent="";renderForm();updateTimeline();previewT=Math.min(previewT,total());requestFrame(true)}
  setPill("connection","Server online","good");
  const job=s.job;const kind=job.state==="error"?"bad":busy()?"warn":job.state==="complete"?"good":"";
  setPill("jobBadge",job.state[0].toUpperCase()+job.state.slice(1),kind);
@@ -59,7 +66,7 @@ function applyState(s,replace=false){
 }
 async function refresh(){if(statusBusy)return;statusBusy=true;try{const s=await api("/api/status");if(!actionBusy)applyState(s)}catch(e){setPill("connection","Server offline","bad")}finally{statusBusy=false}}
 async function action(path,body,replace=false){if(actionBusy)return;actionBusy=true;buttons();try{const s=await api(path,body);applyState(s,replace);return s}catch(e){toast(e.message,true);throw e}finally{actionBusy=false;buttons()}}
-$("save").onclick=async()=>{try{await action("/api/config",draft,true);toast("Settings saved.")}catch{}};
+$("save").onclick=$("saveTuning").onclick=async()=>{try{await action("/api/config",draft,true);toast("Settings saved.")}catch{}};
 $("check").onclick=async()=>{if(actionBusy)return;actionBusy=true;buttons();$("checkResults").textContent="Checking controllers…";try{const r=await api("/api/check",{});$("checkResults").replaceChildren(...r.checks.map(c=>el("div",{class:"check-row"+(c.ok?" ok":"")},[el("strong",{text:c.name+" · "+c.ip}),el("p",{text:c.message})])))}catch(e){$("checkResults").textContent=e.message;toast(e.message,true)}finally{actionBusy=false;buttons()}};
 $("run").onclick=async()=>{if(await ask("Test the show on your house?","This sends the full 10-second countdown and "+cfg.duration+"-second celebration to every enabled WLED controller, with white bursts "+(cfg.white_bursts?"enabled":"off")+". Stop at any time.","Start live test")){try{await action("/api/run",{})}catch{}}};
 $("stop").onclick=()=>action("/api/stop",{}).catch(()=>{});

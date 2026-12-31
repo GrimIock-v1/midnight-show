@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from zoneinfo import ZoneInfo
-from engine import COUNTDOWN, render, phase, send_frame
+from engine import COUNTDOWN, render, phase, send_frame, TUNING_DEFAULTS, TUNING_RANGES, WHITE_SCOPES
 
 ROOT=Path(__file__).resolve().parent
 CONFIG=Path(os.environ.get("CONFIG_PATH","/data/config.json"))
@@ -27,7 +27,7 @@ LOCAL_NETS=[ipaddress.ip_network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.
 
 def default_config():
     year=dt.datetime.now(ZoneInfo(TZ)).year+1
-    return {"brightness":35,"white_bursts":100,"duration":60,"fps":25,"timezone":TZ,
+    return {"brightness":35,**TUNING_DEFAULTS,"duration":60,"fps":25,"timezone":TZ,
         "target":f"{year}-01-01T00:00","armed":False,
         "controllers":[
           {"name":"Digi-Quad","ip":"","enabled":True,"hidden":[],"runs":[
@@ -60,7 +60,11 @@ def target_epoch(c):
 def validate(raw):
     c={k:raw[k] for k in ("brightness","duration","fps","timezone","target","armed","controllers")}
     integer(c["brightness"],1,100,"Brightness")
-    c["white_bursts"]=integer(raw.get("white_bursts",100),0,100,"Midnight white burst strength")
+    for key,(low,high,label) in TUNING_RANGES.items():
+        c[key]=integer(raw.get(key,TUNING_DEFAULTS[key]),low,high,label)
+    c["white_scope"]=raw.get("white_scope",TUNING_DEFAULTS["white_scope"])
+    if c["white_scope"] not in WHITE_SCOPES:
+        raise ValueError("Invalid white flash placement.")
     integer(c["duration"],20,180,"Celebration duration")
     integer(c["fps"],10,40,"Frame rate")
     if not isinstance(c["timezone"],str) or len(c["timezone"])>80: raise ValueError("Invalid timezone.")

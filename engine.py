@@ -9,10 +9,21 @@ PALETTE = [(255,49,95), (25,205,255), (255,190,24), (155,62,255), (40,255,145), 
 GOLD = (255,178,42)
 SILVER = (195,225,255)
 WHITE = (255,255,255)
-WHITE_BURST_TIMES = (0.0, 1.9, 3.8)
-WHITE_BURST_HOLD = .20
-WHITE_BURST_RELEASE = .48
+WHITE_BURST_RELEASE = .42
 WHITE_BURST_RISE = .14
+# Shared defaults for newly created and older saved configurations.
+TUNING_DEFAULTS = {
+    "white_bursts": 100, "white_interval_ms": 1250, "white_hold_ms": 250,
+    "white_scope": "opening_finale", "motion_speed": 125, "color_energy": 110,
+}
+WHITE_SCOPES = ("opening", "opening_finale", "throughout")
+TUNING_RANGES = {
+    "white_bursts": (0, 100, "White flash strength"),
+    "white_interval_ms": (1250, 5000, "White flash interval (ms)"),
+    "white_hold_ms": (100, 400, "White flash hold (ms)"),
+    "motion_speed": (50, 200, "Color animation speed"),
+    "color_energy": (50, 150, "Color intensity"),
+}
 
 def clamp(v):
     return max(0.0, min(1.0, v))
@@ -45,19 +56,39 @@ def smoothstep(v):
     v=clamp(v)
     return v*v*(3-2*v)
 
-def white_burst_mix(s):
-    """Three isolated white hits; no repeated rapid all-field strobing."""
-    if s < 0: return 0
-    for center in WHITE_BURST_TIMES:
+@lru_cache(maxsize=128)
+def white_burst_times(duration, interval_ms=1250, hold_ms=250, scope="opening_finale"):
+    """Full envelopes inside the selected phases, on one global time grid."""
+    interval=max(1250, interval_ms)/1000
+    hold=hold_ms/1000
+    windows=[(0, duration*.23)]
+    if scope=="opening_finale":
+        windows.append((duration*.74, duration*.96))
+    elif scope=="throughout":
+        windows=[(0, duration*.96)]
+    peaks=[]
+    for n in range(int(duration*.96/interval)+1):
+        peak=n*interval
+        left=max(0,peak-WHITE_BURST_RISE)
+        right=peak+hold+WHITE_BURST_RELEASE
+        if any(left>=a-1e-9 and right<=b+1e-9 for a,b in windows):
+            peaks.append(peak)
+    return tuple(peaks)
+
+def white_burst_mix(s, duration=60, interval_ms=1250, hold_ms=250, scope="opening_finale"):
+    """Synchronized white flashes with a brief hold and smooth fade."""
+    if s < 0 or s >= duration*.96: return 0
+    hold=hold_ms/1000
+    for center in white_burst_times(duration,interval_ms,hold_ms,scope):
         age=s-center
         if center>0 and -WHITE_BURST_RISE <= age < 0:
             return smoothstep(1+age/WHITE_BURST_RISE)
-        if 0 <= age < WHITE_BURST_HOLD: return 1
-        if WHITE_BURST_HOLD <= age < WHITE_BURST_HOLD+WHITE_BURST_RELEASE:
-            return 1-smoothstep((age-WHITE_BURST_HOLD)/WHITE_BURST_RELEASE)
+        if 0 <= age < hold: return 1
+        if hold <= age < hold+WHITE_BURST_RELEASE:
+            return 1-smoothstep((age-hold)/WHITE_BURST_RELEASE)
     return 0
 
-def color_at(t, duration, x, row, white_strength=100):
+def color_at(t, duration, x, row, motion_speed=125):
     if t < COUNTDOWN:
         tick = int(max(0,t))
         f = max(0,t)-tick
@@ -69,7 +100,9 @@ def color_at(t, duration, x, row, white_strength=100):
     s = t-COUNTDOWN
     p = s/duration
     if p>=1: return (0,0,0)
+    speed=motion_speed/100
     if p<.23:
+        s*=speed
         # Saturated colour wash and overlapping, expanding bursts between white hits.
         wash=hsv(x*.85-s*.23+row*.19,.97)
         motion=.5+.5*math.sin(2*math.pi*(x*2+s*.78+row*.22))
@@ -85,18 +118,16 @@ def color_at(t, duration, x, row, white_strength=100):
             trail=pulse(abs(x-center),max(0,radius-.085),.048)
             layers.append((PALETTE[(n+row)%len(PALETTE)],strength*(.98*edge+.62*core+.28*trail)))
             layers.append((SILVER,.4*edge*strength))
-        fireworks=blend(*layers)
-        white=white_burst_mix(s)*clamp(white_strength/100)
-        return tuple(c*(1-white)+w*white for c,w in zip(fireworks,WHITE))
+        return blend(*layers)
     if p<.48:
-        local=s-duration*.23
+        local=(s-duration*.23)*speed
         direction=1 if row%2==0 else -1
         wave=.5+.5*math.sin(2*math.pi*(x*3-direction*local*.9+row*.17))
         wave2=.5+.5*math.sin(2*math.pi*(x*5+direction*local*.58))
         return blend((hsv(x*1.45-direction*local*.19+row*.14),.14+.65*wave**2),
                      (SILVER,.23*wave2**8))
     if p<.74:
-        local=s-duration*.48
+        local=(s-duration*.48)*speed
         layers=[((25,40,110),.11)]
         for n in range(6):
             direction=1 if (n+row)%2==0 else -1
@@ -108,7 +139,7 @@ def color_at(t, duration, x, row, white_strength=100):
             layers.append((PALETTE[(n+row)%len(PALETTE)],.64*tail+.7*head))
             layers.append((SILVER,.50*head))
         return blend(*layers)
-    local=s-duration*.74
+    local=(s-duration*.74)*speed
     fade=clamp((1-p)/.04)
     # Gold/silver waves and localized bursts build toward the finale.
     wave=.14+.62*(.5+.5*math.sin(2*math.pi*(x*3.5-local*.95+row*.25)))**2
@@ -122,6 +153,10 @@ def render(config,t):
     result=[]
     row=0
     scale=config["brightness"]/100
+    tuning={**TUNING_DEFAULTS,**config}
+    duration=config["duration"]
+    white=white_burst_mix(t-COUNTDOWN,duration,tuning["white_interval_ms"],tuning["white_hold_ms"],tuning["white_scope"])*clamp(tuning["white_bursts"]/100)
+    energy=tuning["color_energy"]/100 if t>=COUNTDOWN else 1
     for controller in config["controllers"]:
         if not controller["enabled"]: continue
         data=bytearray()
@@ -131,7 +166,13 @@ def render(config,t):
             start=len(data)//3
             indexes=positions(run["count"],run["reverse"])
             for i,x in enumerate(indexes):
-                color=(0,0,0) if start+i in hidden else color_at(t,config["duration"],x,row,config.get("white_bursts",100))
+                if start+i in hidden:
+                    color=(0,0,0)
+                elif white>=1:
+                    color=WHITE
+                else:
+                    base=color_at(t,duration,x,row,tuning["motion_speed"])
+                    color=tuple(min(255,c*energy)*(1-white)+255*white for c in base)
                 data.extend(int(max(0,min(255,v*scale))) for v in color)
             # Preview visually left-to-right, regardless of data transmission direction.
             raw=data[start*3:]
