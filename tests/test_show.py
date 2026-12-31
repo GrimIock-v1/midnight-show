@@ -18,6 +18,7 @@ import engine
 class EngineTests(unittest.TestCase):
     def setUp(self):
         self.c=app.default_config()
+        self.c["white_style"]="regular"
 
     def test_render_all_phases_and_exact_lengths(self):
         for t in (0,9.95,10,18,25,40,55,68,70):
@@ -406,22 +407,6 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(info["relays_on"],[86])
                 self.assertLessEqual(max(info["peak_rgb"]),int(255*.35))
 
-    def test_relay_steady_test_isolated_and_conservative(self):
-        c=self.relay_config()
-        c["controllers"][1].update(ip="127.0.0.2",enabled=True)
-        original=copy.deepcopy(c)
-        test=app.relay_test_config(c)
-        self.assertEqual(c,original)
-        self.assertEqual(app.require_targets(test),[test["controllers"][0]])
-        self.assertEqual(test["brightness"],20)
-        self.assertEqual(test["fps"],15)
-        self.assertEqual(test["white_bursts"],0)
-        for t,expected in ((0,(51,0,0)),(3.1,(0,51,0)),(6.1,(0,0,51)),(9.1,(51,30,11))):
-            _,data,_=engine.render_relay_test(test,t)[0]
-            self.assertEqual(data[:258],bytes(expected)*86)
-            self.assertEqual(data[258:],bytes([255])*3)
-        self.assertEqual(engine.RELAY_TEST_DURATION,12)
-
     def test_relay_guard_blocks_unassigned_bad_mapping_and_off(self):
         c=self.relay_config(); d=c["controllers"][0]; p=self.relay_payload(); state=p["/json/si"]["state"]; cfg=p["/json/cfg"]
         self.assertEqual(app.relay_guard(d,cfg,state),[86])
@@ -443,24 +428,109 @@ class AppTests(unittest.TestCase):
             result=app.setup_check_one({**d,"relay_pixels":[]},{d["ip"]})
             self.assertEqual(result["status"],"error")
             self.assertTrue(result["outputs"][-1]["binary"])
+            self.assertEqual(result["outputs"][-1]["gpio"],5)
+            self.assertTrue(any("Usermods" in check["message"] for check in result["checks"]))
 
-    def test_relay_worker_sends_steady_data_and_stops(self):
-        c=app.relay_test_config(self.relay_config())
+    def test_flashbulb_rhythm_and_bounded_envelopes(self):
+        for duration in (20,60,180):
+            for interval in (750,1250,5000):
+                for hold in (100,250,400):
+                    for scope in engine.WHITE_SCOPES:
+                        events=engine.flashbulb_events(duration,interval,hold,550,scope)
+                        self.assertEqual(events[0][0],0)
+                        for i,(peak,h,tail) in enumerate(events):
+                            self.assertGreater(tail,0)
+                            self.assertEqual(engine.flashbulb_mix(peak,duration,interval,hold,550,scope),1)
+                            self.assertLessEqual(peak+h+tail,duration*.96+1e-9)
+                            if i+1<len(events):
+                                self.assertGreaterEqual(events[i+1][0]-peak,interval/1000-1e-9)
+                                self.assertLessEqual(peak+h+tail+.035,events[i+1][0]+1e-9)
+                            if scope=="opening":
+                                self.assertLessEqual(peak+h+tail,duration*.23+1e-9)
+                        self.assertEqual(engine.flashbulb_mix(duration*.96,duration,interval,hold,550,scope),0)
+        events=engine.flashbulb_events(60,750,100,550,"throughout")
+        self.assertEqual([round(e[0],3) for e in events[:4]],[0,.75,1.5,2.438])
+        self.assertGreater(events[3][2],events[0][2])
+        self.assertGreater(events[4][0]-events[3][0],events[1][0]-events[0][0])
+        self.assertLess(engine.flashbulb_mix(.15,60,750,100,550,"throughout"),1)
+
+    def test_cue_timeline_and_center_out(self):
+        c=self.relay_config()
+        self.assertEqual(engine.lead_seconds(c),60)
+        self.assertEqual(engine.show_time(c,0),-50)
+        self.assertEqual(engine.show_time(c,50),0)
+        self.assertEqual(engine.show_time(c,60),10)
+        self.assertEqual(engine.phase(engine.show_time(c,0),20),"One-minute warning")
+        self.assertEqual(engine.phase(engine.show_time(c,6),20),"Get ready")
+        self.assertEqual(engine.phase(engine.show_time(c,50),20),"Countdown")
+        self.assertEqual(engine.phase(engine.show_time(c,60),20),"Midnight fireworks")
+        self.assertGreater(sum(engine.cue_color(-50,.5)),sum(engine.cue_color(-50,0)))
+        self.assertEqual(engine.cue_color(-49.1,.15),engine.cue_color(-49.1,.85))
+        self.assertGreater(sum(engine.cue_color(-49,.12)),sum(engine.cue_color(-49,.5)))
+        self.assertEqual(engine.cue_color(-43,.1),engine.cue_color(-1,.9))
+        for elapsed in (0,1,5.99,6,49.99,50,59.99,60,60.75,79.99):
+            _,data,_=engine.render(c,engine.show_time(c,elapsed))[0]
+            self.assertEqual(data[-3:],bytes([255]*3))
+            self.assertLessEqual(max(data[:-3]),int(255*.35))
+        c["cue_enabled"]=False
+        self.assertEqual(engine.lead_seconds(c),10)
+        self.assertEqual(engine.show_time(c,10),10)
+
+    def test_cue_and_flashbulb_settings_validation(self):
+        c=copy.deepcopy(self.c)
+        self.assertEqual(app.validate(c)["white_style"],"flashbulb")
+        self.assertTrue(app.validate(c)["cue_enabled"])
+        for key,value in (("white_style","invalid"),("cue_enabled",1),("white_tail_ms",1001)):
+            bad={**c,key:value}
+            with self.assertRaises(ValueError):app.validate(bad)
+        self.assertFalse(app.validate({**c,"cue_enabled":False})["cue_enabled"])
+
+    def test_full_preview_and_removed_relay_test(self):
+        c=self.relay_config()
+        c["cue_enabled"]=True
+        with patch.object(app,"SETTINGS",app.validate(c),create=True),patch.object(app,"send_frame") as send:
+            with ThreadingHTTPServer(("127.0.0.1",0),app.Handler) as server:
+                thread=threading.Thread(target=server.serve_forever,daemon=True)
+                thread.start()
+                base=f"http://127.0.0.1:{server.server_port}"
+                try:
+                    for t,phase in ((0,"One-minute warning"),(6,"Get ready"),(50,"Countdown"),(60,"Midnight fireworks"),(80,"Complete")):
+                        with urllib.request.urlopen(f"{base}/api/preview?full=1&t={t}") as response:
+                            result=json.load(response)
+                        self.assertEqual(result["phase"],phase)
+                    with urllib.request.urlopen(base+"/api/preview?t=10") as response:
+                        self.assertEqual(json.load(response)["phase"],"Midnight fireworks")
+                    req=urllib.request.Request(base+"/api/relay-test",data=b"{}",headers={"Content-Type":"application/json"})
+                    with self.assertRaises(urllib.error.HTTPError) as rejected:
+                        urllib.request.urlopen(req)
+                    self.assertEqual(rejected.exception.code,410)
+                finally:
+                    server.shutdown();thread.join()
+            send.assert_not_called()
+
+    def test_scheduler_starts_at_one_minute_before_target(self):
+        c=copy.deepcopy(self.c)
+        c["armed"]=True
+        c["cue_enabled"]=True
+        target=app.target_epoch(c)
+        with patch.object(app,"SETTINGS",c,create=True),patch.object(app,"save_config"),patch.object(app,"is_busy",return_value=False),patch.object(app,"start") as start,patch.object(app.time,"time",return_value=target-68),patch.object(app.time,"sleep",side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                app.scheduler()
+            start.assert_called_once()
+            settings,source,first=start.call_args.args
+            self.assertFalse(settings["armed"])
+            self.assertEqual(source,"schedule")
+            self.assertEqual(first,target-60)
+        # At the scheduled stream start, the worker emits the T-60 cue.
         app.STOP.clear()
         seen=[]
-        def send(sock,data,ip,seq):
-            seen.append(data)
+        def fake_render(config,t):
+            seen.append(t)
             app.STOP.set()
-            return seq
-        with patch.object(app,"connections",return_value=[{"ok":True}]),patch.object(app,"send_frame",side_effect=send),patch.object(app,"log_event") as log:
-            app.worker(c,"relay_test")
-        self.assertEqual(len(seen),1)
-        self.assertEqual(seen[0][:258],bytes([51,0,0])*86)
-        self.assertEqual(seen[0][258:],bytes([255])*3)
-        frame=next(a.kwargs for a in log.call_args_list if a.args[0]=="ddp_frame")
-        self.assertEqual(frame["relays_on"],[86])
-        self.assertEqual(frame["peak_rgb"],[51,0,0])
-        self.assertEqual(app.JOB["state"],"stopped")
+            return []
+        with patch.object(app,"connections",return_value=[{"ok":True}]),patch.object(app,"render",side_effect=fake_render),patch.object(app,"log_event"):
+            app.worker(c,"schedule",time.time()+.08)
+        self.assertAlmostEqual(seen[0],-50,delta=.10)
         app.STOP.clear()
 
     def test_target_timezone(self):
@@ -500,6 +570,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app.JOB["state"],"error")
 
     def test_scheduled_alignment(self):
+        self.c["cue_enabled"]=False
         app.STOP.clear()
         seen=[]
         start=time.time()+.12

@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from zoneinfo import ZoneInfo
-from engine import COUNTDOWN, render, phase, send_frame, TUNING_DEFAULTS, TUNING_RANGES, WHITE_SCOPES, RELAY_TEST_DURATION, relay_test_phase, render_relay_test
+from engine import COUNTDOWN, render, phase, send_frame, TUNING_DEFAULTS, TUNING_RANGES, WHITE_SCOPES, WHITE_STYLES, lead_seconds, show_time
 
 ROOT=Path(__file__).resolve().parent
 CONFIG=Path(os.environ.get("CONFIG_PATH","/data/config.json"))
@@ -72,6 +72,12 @@ def validate(raw):
     c["white_scope"]=raw.get("white_scope",TUNING_DEFAULTS["white_scope"])
     if c["white_scope"] not in WHITE_SCOPES:
         raise ValueError("Invalid white flash placement.")
+    c["white_style"]=raw.get("white_style",TUNING_DEFAULTS["white_style"])
+    if c["white_style"] not in WHITE_STYLES:
+        raise ValueError("Invalid white flash style.")
+    c["cue_enabled"]=raw.get("cue_enabled",TUNING_DEFAULTS["cue_enabled"])
+    if type(c["cue_enabled"]) is not bool:
+        raise ValueError("Invalid one-minute warning setting.")
     integer(c["duration"],20,180,"Celebration duration")
     integer(c["fps"],10,40,"Frame rate")
     if not isinstance(c["timezone"],str) or len(c["timezone"])>80: raise ValueError("Invalid timezone.")
@@ -232,7 +238,7 @@ def relay_guard(d,cfg,state):
         return None
     if set(actual)!=set(relays):
         if actual:
-            raise ValueError(f"WLED binary output(s) {actual} must match explicitly confirmed Power relay pixels. Do not animate or hide these outputs.")
+            raise ValueError(f"WLED binary output(s) {actual} must be identified before streaming. A binary LED bus is not proof of a power relay. Check its GPIO and WLED Usermods; only assign a verified power relay, never animate or hide an unknown control output.")
         raise ValueError("Configured power relay indexes are not WLED binary outputs.")
     if relays:
         live=object_field(object_field(cfg,"if"),"live")
@@ -244,7 +250,7 @@ def relay_guard(d,cfg,state):
         if addr is not None and addr!=1:
             raise ValueError("For power relay control, set the DMX start address to 1.")
         if state.get("on") is not True:
-            raise ValueError("Turn on the lights normally in WLED and confirm the power relay is on before testing or arming a relay-equipped controller.")
+            raise ValueError("Turn on the lights normally in WLED and confirm the power relay is on before streaming to a relay-equipped controller.")
         if state.get("lor") != 0:
             raise ValueError("Turn off WLED live-data override before controlling a power relay.")
     return actual
@@ -456,12 +462,24 @@ def setup_check_one(d,enabled_ips):
                 finding("warning","Output index range",f"Output {start}–{start+n-1} exceeds WLED's reported logical count {actual}. Verify LED Preferences.")
             if typ==40:
                 row["binary"]=True
-                finding("info","Binary on/off output",f"Logical pixel {start} is a control output, not an LED.")
+                pins=bus.get("pin")
+                if isinstance(pins,list) and pins and type(pins[0]) is int and 0<=pins[0]<=255:
+                    row["gpio"]=pins[0]
+                gpio=f" on GPIO {row['gpio']}" if "gpio" in row else ""
+                finding("info","Binary on/off output",f"Logical pixel {start}{gpio} is a control output, not an LED. Check its purpose in LED Preferences; QuinLED Multi-Relay is configured separately in Usermods.")
             result["outputs"].append(row)
         if not result["outputs"]:
             finding("unknown","LED output layout","No recognizable LED output ranges reported. Verify LED Preferences manually.")
         else:
             finding("info","LED output layout",f"{len(result['outputs'])} output(s) reported. Physical wiring and colour order still require a visual test.")
+    # Pin ownership helps distinguish the dedicated WLED relay from a binary LED bus.
+    relay=object_field(object_field(cfg,"hw"),"relay")
+    pin=relay.get("pin")
+    if type(pin) is int and 0<=pin<255:
+        finding("info","WLED dedicated relay",f"GPIO {pin} reported. This is separate from the logical LED stream.")
+    mods=object_field(cfg,"um")
+    if any("relay" in str(key).lower() for key in mods):
+        finding("info","Relay usermod","Relay-related usermod configuration reported. Check Usermods for power relay assignments; the animation does not directly toggle usermod relays.")
     try:
         binary=relay_guard(d,cfg,state)
         if binary:
@@ -491,22 +509,10 @@ def update_job(**values):
 def is_busy():
     return JOB["state"] in ("preparing","waiting","running","stopping")
 
-def relay_test_config(c):
-    targets=[d for d in require_targets(c) if d.get("relay_pixels")]
-    if len(targets)!=1:
-        raise ValueError("Enable exactly one controller with confirmed Power relay pixels for this test.")
-    test=copy.deepcopy(c)
-    for d in test["controllers"]: d["enabled"]=d["ip"]==targets[0]["ip"] and d["enabled"]
-    test["brightness"]=min(c["brightness"],20)
-    test["fps"]=15
-    test["white_bursts"]=0
-    return test
-
 def worker(c,source,start_at=None):
     stats={}
-    is_relay_test=source=="relay_test"
     try:
-        log_event("show_start",source=source,brightness=c["brightness"],fps=c["fps"],duration=RELAY_TEST_DURATION if is_relay_test else c["duration"],
+        log_event("show_start",source=source,brightness=c["brightness"],fps=c["fps"],duration=c["duration"],lead_seconds=lead_seconds(c),white_style=c["white_style"],
                   white_bursts=c.get("white_bursts"),white_scope=c.get("white_scope"),
                   controllers=[{"name":d["name"],"ip":d["ip"],"pixels":sum(r["count"] for r in d["runs"]),"relay_pixels":d.get("relay_pixels",[])} for d in c["controllers"] if d["enabled"]])
         checks=connections(c)
@@ -517,16 +523,16 @@ def worker(c,source,start_at=None):
             log_event("show_stopped",reason="Cancelled before streaming")
             update_job(state="stopped",message="Cancelled. No frames sent.",started=None); return
         if start_at is not None:
-            update_job(state="waiting",message="Controllers verified. Waiting for countdown.")
+            update_job(state="waiting",message="Controllers verified. Waiting for first show cue.")
             while time.time()<start_at:
                 if STOP.wait(min(.15,max(0,start_at-time.time()))):
-                    log_event("show_stopped",reason="Cancelled before countdown")
+                    log_event("show_stopped",reason="Cancelled before first show cue")
                     update_job(state="stopped",message="Cancelled. No frames sent.",started=None); return
-        total=RELAY_TEST_DURATION if is_relay_test else COUNTDOWN+c["duration"]
+        total=lead_seconds(c)+c["duration"]
         initial=max(0,time.time()-start_at) if start_at is not None else 0
-        if initial>2: raise ValueError("Countdown start was missed; show cancelled to avoid an unexpected late start.")
+        if initial>2: raise ValueError("Show start was missed; show cancelled to avoid an unexpected late start.")
         base=time.monotonic()-initial
-        update_job(state="running",message="Relay test: holding power on through steady colours." if is_relay_test else "Streaming DDP to WLED",started=time.time()-initial,total_seconds=total)
+        update_job(state="running",message="Streaming DDP to WLED",started=time.time()-initial,total_seconds=total)
         sequences={}
         last_report=-5
         last_phase=None
@@ -535,9 +541,10 @@ def worker(c,source,start_at=None):
             while not STOP.is_set():
                 elapsed=time.monotonic()-base
                 if elapsed>=total: break
-                current_phase=relay_test_phase(elapsed) if is_relay_test else phase(elapsed,c["duration"])
+                t=show_time(c,elapsed)
+                current_phase=phase(t,c["duration"])
                 report=current_phase!=last_phase or elapsed-last_report>=5
-                frames=render_relay_test(c,elapsed) if is_relay_test else render(c,elapsed)
+                frames=render(c,t)
                 for d,data,_ in frames:
                     ip=d["ip"]
                     item=stats.setdefault(ip,{"name":d["name"],"ip":ip,"frames_sent":0,"datagrams_sent":0,"colored_frames_sent":0})
@@ -559,7 +566,7 @@ def worker(c,source,start_at=None):
                     last_phase=current_phase
                 frame=max(frame+1,int(elapsed*c["fps"])+1)
                 STOP.wait(max(0,base+frame/c["fps"]-time.monotonic()))
-        message="Stopped sending. WLED resumes after its realtime timeout." if STOP.is_set() else ("Relay test complete. WLED resumes its previous mode." if is_relay_test else "Show complete. WLED resumes after its realtime timeout.")
+        message="Stopped sending. WLED resumes after its realtime timeout." if STOP.is_set() else "Show complete. WLED resumes after its realtime timeout."
         log_event("show_stopped" if STOP.is_set() else "show_complete",controllers=list(stats.values()))
         update_job(state="stopped" if STOP.is_set() else "complete",message=message,started=None)
     except Exception as e:
@@ -573,7 +580,7 @@ def start(c,source,start_at=None):
         if DISCOVERY_LOCK.locked(): raise ValueError("Wait for the WLED scan to finish.")
         require_targets(c)
         STOP.clear()
-        JOB.update(state="preparing",message="Checking WLED controllers…",started=None,source=source,total_seconds=RELAY_TEST_DURATION if source=="relay_test" else COUNTDOWN+c["duration"])
+        JOB.update(state="preparing",message="Checking WLED controllers…",started=None,source=source,total_seconds=lead_seconds(c)+c["duration"])
         THREAD=threading.Thread(target=worker,args=(copy.deepcopy(c),source,start_at),daemon=True)
         THREAD.start()
 
@@ -584,11 +591,11 @@ def scheduler():
             with LOCK:
                 if SETTINGS["armed"]:
                     now=time.time()
-                    first=target_epoch(SETTINGS)-COUNTDOWN
+                    first=target_epoch(SETTINGS)-lead_seconds(SETTINGS)
                     if now>first+2:
                         updated=copy.deepcopy(SETTINGS); updated["armed"]=False
                         save_config(updated); SETTINGS=updated
-                        JOB.update(state="error" if not is_busy() else JOB["state"],message="Scheduled countdown missed; disarmed.")
+                        JOB.update(state="error" if not is_busy() else JOB["state"],message="Scheduled show cue missed; disarmed.")
                     elif now>=first-8 and not is_busy():
                         c=copy.deepcopy(SETTINGS); c["armed"]=False
                         save_config(c); SETTINGS=c
@@ -601,7 +608,7 @@ def scheduler():
 def state():
     with LOCK:
         return {"config":copy.deepcopy(SETTINGS),"job":copy.deepcopy(JOB),
-            "server_time":time.time(),"target_epoch":target_epoch(SETTINGS),"countdown":COUNTDOWN,
+            "server_time":time.time(),"target_epoch":target_epoch(SETTINGS),"countdown":COUNTDOWN,"lead_seconds":lead_seconds(SETTINGS),
             "local_offset":int(dt.datetime.now(local_zone(SETTINGS["timezone"])).utcoffset().total_seconds())}
 
 class Handler(BaseHTTPRequestHandler):
@@ -626,9 +633,12 @@ class Handler(BaseHTTPRequestHandler):
             if parts.path=="/api/preview":
                 with LOCK: c=copy.deepcopy(SETTINGS)
                 t=float(parse_qs(parts.query).get("t",["0"])[0])
-                if not 0<=t<=COUNTDOWN+c["duration"]: raise ValueError("Invalid preview time.")
-                rows=[r for _,_,runs in render(c,t) for r in runs]
-                return self.reply({"rows":rows,"phase":phase(t,c["duration"]),"time":t})
+                full=parse_qs(parts.query).get("full",["0"])[0]=="1"
+                limit=(lead_seconds(c) if full else COUNTDOWN)+c["duration"]
+                if not 0<=t<=limit: raise ValueError("Invalid preview time.")
+                clock=show_time(c,t) if full else t
+                rows=[r for _,_,runs in render(c,clock) for r in runs]
+                return self.reply({"rows":rows,"phase":phase(clock,c["duration"]),"time":t})
             files={"/":("index.html","text/html; charset=utf-8"),"/app.js":("app.js","text/javascript; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8"),
                    "/fonts/handbook-display.ttf":("fonts/handbook-display.ttf","font/ttf"),
                    "/fonts/handbook-regular.ttf":("fonts/handbook-regular.ttf","font/ttf"),
@@ -679,13 +689,10 @@ class Handler(BaseHTTPRequestHandler):
                     c=copy.deepcopy(SETTINGS)
                 return self.reply({"controllers":setup_checks(c)})
             if path=="/api/relay-test":
-                with LOCK:
-                    if SETTINGS["armed"]: raise ValueError("Disarm the schedule before running a relay test.")
-                    start(relay_test_config(SETTINGS),"relay_test")
-                return self.reply(state())
+                return self.reply({"error":"Live relay test removed. Use the read-only Check controller setup instead."},410)
             if path=="/api/run":
                 with LOCK:
-                    if SETTINGS["armed"] and target_epoch(SETTINGS)-time.time()<COUNTDOWN+SETTINGS["duration"]+20:
+                    if SETTINGS["armed"] and target_epoch(SETTINGS)-time.time()<2*lead_seconds(SETTINGS)+SETTINGS["duration"]+20:
                         raise ValueError("Scheduled show is imminent. Disarm before running a test.")
                     start(SETTINGS,"manual")
                 return self.reply(state())
@@ -700,8 +707,8 @@ class Handler(BaseHTTPRequestHandler):
                         if DISCOVERY_LOCK.locked(): raise ValueError("Wait for the WLED scan to finish.")
                         require_targets(SETTINGS)
                         if is_busy(): raise ValueError("Stop the current show before arming.")
-                        if target_epoch(SETTINGS)-time.time()<COUNTDOWN+8:
-                            raise ValueError("Choose a future time at least 18 seconds away.")
+                        if target_epoch(SETTINGS)-time.time()<lead_seconds(SETTINGS)+8:
+                            raise ValueError(f"Choose a future time at least {lead_seconds(SETTINGS)+8} seconds away.")
                     c=copy.deepcopy(SETTINGS)
                     c["armed"]=path=="/api/arm"
                     save_config(c); SETTINGS=c

@@ -342,3 +342,5 @@ dialog p{margin:10px 0 20px}
   .discovery-search{flex-direction:column;gap:8px}.discovery-search label{width:100%;max-width:none}.discovery-search button{margin-top:0;width:100%}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}button:active:not(:disabled){transform:none}}
+
+.cue-preview-actions{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.cue-preview-actions button{font-size:.8rem;padding:6px 10px}.cue-preview-actions [hidden],#cueLegend[hidden],#tailSetting[hidden]{display:none!important}

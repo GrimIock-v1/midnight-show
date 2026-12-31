@@ -12,18 +12,24 @@ WHITE = (255,255,255)
 WHITE_BURST_RELEASE = .42
 WHITE_BURST_RISE = .14
 WHITE_MIN_INTERVAL_MS = 750
-RELAY_TEST_DURATION = 12
-RELAY_TEST_COLORS = (("Red", (255,0,0)),("Green",(0,255,0)),("Blue",(0,0,255)),("Warm colour",(255,150,55)))
+CUE_LEAD = 60
+CUE_DURATION = 6
+CUE_COLORS = ((25,205,255),(215,40,255),GOLD)
+FLASHBULB_RISE = .035
+FLASHBULB_GAPS = (1.0,1.0,1.25,2.0)
 # Shared defaults for newly created and older saved configurations.
 TUNING_DEFAULTS = {
     "white_bursts": 100, "white_interval_ms": 1250, "white_hold_ms": 250,
-    "white_scope": "opening_finale", "motion_speed": 125, "color_energy": 110,
+    "white_scope": "opening_finale", "white_style": "flashbulb", "white_tail_ms": 550,
+    "cue_enabled": True, "motion_speed": 125, "color_energy": 110,
 }
+WHITE_STYLES = ("flashbulb", "regular")
 WHITE_SCOPES = ("opening", "opening_finale", "throughout")
 TUNING_RANGES = {
     "white_bursts": (0, 100, "White flash strength"),
     "white_interval_ms": (WHITE_MIN_INTERVAL_MS, 5000, "White flash interval (ms)"),
     "white_hold_ms": (100, 400, "White flash hold (ms)"),
+    "white_tail_ms": (150, 1000, "Flashbulb tail (ms)"),
     "motion_speed": (50, 200, "Color animation speed"),
     "color_energy": (50, 150, "Color intensity"),
 }
@@ -37,7 +43,16 @@ def pulse(x, c, width):
 def hsv(h, s=0.94, v=1):
     return tuple(255*c for c in colorsys.hsv_to_rgb(h % 1,s,clamp(v)))
 
+def lead_seconds(config):
+    return CUE_LEAD if config.get("cue_enabled",True) else COUNTDOWN
+
+def show_time(config,elapsed):
+    """Translate elapsed stream/preview time to the original countdown clock."""
+    return elapsed-lead_seconds(config)+COUNTDOWN
+
 def phase(t, duration):
+    if t < 0:
+        return "One-minute warning" if t < -(CUE_LEAD-COUNTDOWN-CUE_DURATION) else "Get ready"
     if t < COUNTDOWN:
         return "Countdown"
     p = (t-COUNTDOWN)/duration
@@ -99,7 +114,59 @@ def white_burst_mix(s, duration=60, interval_ms=1250, hold_ms=250, scope="openin
             return 1-smoothstep((age-hold)/release)
     return 0
 
+@lru_cache(maxsize=128)
+def flashbulb_events(duration,interval_ms,hold_ms,tail_ms,scope):
+    """Four-hit camera cadence: three sharp pops and a longer fourth afterglow.
+    Each full envelope fits its phase and is separated from the next by a gap.
+    """
+    interval=max(WHITE_MIN_INTERVAL_MS,interval_ms)/1000
+    hold=hold_ms/1000
+    windows=[(0,duration*.23)]
+    if scope=="opening_finale": windows.append((duration*.74,duration*.96))
+    elif scope=="throughout": windows=[(0,duration*.96)]
+    events=[]
+    for start,end in windows:
+        # First peak is at midnight; the finale begins with its own fresh cluster.
+        peak=start+(FLASHBULB_RISE if start else 0)
+        n=0
+        while peak+hold<=end:
+            gap=interval*FLASHBULB_GAPS[n%4]
+            tail=min(tail_ms/1000*(1.65 if n%4==3 else .72),
+                     gap-hold-FLASHBULB_RISE-.10)
+            if peak+hold+tail<=end+1e-9:
+                events.append((peak,hold,tail))
+            peak+=gap
+            n+=1
+    return tuple(events)
+
+def flashbulb_mix(s,duration,interval_ms,hold_ms,tail_ms,scope):
+    if s<0 or s>=duration*.96: return 0
+    for peak,hold,tail in flashbulb_events(duration,interval_ms,hold_ms,tail_ms,scope):
+        age=s-peak
+        if peak>0 and -FLASHBULB_RISE<=age<0:
+            return smoothstep(1+age/FLASHBULB_RISE)
+        if 0<=age<hold: return 1
+        if hold<=age<hold+tail:
+            # Abrupt flash, then a fast initial fall and lingering light.
+            return (1-(age-hold)/tail)**2
+    return 0
+
+def cue_color(t,x):
+    elapsed=t+CUE_LEAD-COUNTDOWN
+    if elapsed>=CUE_DURATION: return tuple(v*.22 for v in GOLD)
+    # Three two-second bursts roll simultaneously from each run's center.
+    index=min(2,max(0,int(elapsed/2)))
+    f=max(0,elapsed-index*2)
+    radius=min(.57,f*.38)
+    dist=abs(x-.5)
+    edge=pulse(dist,radius,.048)*clamp((2-f)/.35)
+    trail=clamp((radius-dist)*12)*clamp((2-f)/.60)
+    center=pulse(dist,0,.055)*clamp(1-f*3)
+    return blend((CUE_COLORS[index],.76*edge+.42*trail+.80*center),(WHITE,.23*edge),(GOLD,.12))
+
 def color_at(t, duration, x, row, motion_speed=125):
+    if t < 0:
+        return cue_color(t,x)
     if t < COUNTDOWN:
         tick = int(max(0,t))
         f = max(0,t)-tick
@@ -159,20 +226,18 @@ def color_at(t, duration, x, row, motion_speed=125):
     ring=pulse(abs(x-center),(local*.48)%1.0,.035)
     return tuple(c*fade for c in blend((GOLD,wave), (SILVER,.78*wave2+.35*ring)))
 
-def relay_test_phase(t):
-    return RELAY_TEST_COLORS[min(len(RELAY_TEST_COLORS)-1,max(0,int(t/3)))][0]
-
-def render_relay_test(config,t):
-    return render(config,t,solid=RELAY_TEST_COLORS[min(len(RELAY_TEST_COLORS)-1,max(0,int(t/3)))][1])
-
-def render(config,t,solid=None):
+def render(config,t):
     """Return one RGB byte buffer per enabled controller and its visual run data."""
     result=[]
     row=0
     scale=config["brightness"]/100
     tuning={**TUNING_DEFAULTS,**config}
     duration=config["duration"]
-    white=white_burst_mix(t-COUNTDOWN,duration,tuning["white_interval_ms"],tuning["white_hold_ms"],tuning["white_scope"])*clamp(tuning["white_bursts"]/100)
+    if tuning["white_style"]=="flashbulb":
+        white=flashbulb_mix(t-COUNTDOWN,duration,tuning["white_interval_ms"],tuning["white_hold_ms"],tuning["white_tail_ms"],tuning["white_scope"])
+    else:
+        white=white_burst_mix(t-COUNTDOWN,duration,tuning["white_interval_ms"],tuning["white_hold_ms"],tuning["white_scope"])
+    white*=clamp(tuning["white_bursts"]/100)
     energy=tuning["color_energy"]/100 if t>=COUNTDOWN else 1
     for controller in config["controllers"]:
         if not controller["enabled"]: continue
@@ -191,8 +256,6 @@ def render(config,t,solid=None):
                     continue
                 if start+i in hidden:
                     color=(0,0,0)
-                elif solid is not None:
-                    color=solid
                 elif white>=1:
                     color=WHITE
                 else:

@@ -9,20 +9,24 @@ function toast(message,error=false){clearTimeout(toastTimer);$("toast").textCont
 async function api(path,body){const r=await fetch(path,body===undefined?{cache:"no-store"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw Error(j.error||"Request failed");return j}
 function el(tag,props={},children=[]){const node=document.createElement(tag);for(const [k,v] of Object.entries(props)){if(k==="class")node.className=v;else if(k==="text")node.textContent=v;else if(k.startsWith("on"))node.addEventListener(k.slice(2),v);else if(k==="disabled"||k==="checked")node[k]=v;else node.setAttribute(k,v)}for(const child of children)node.append(child);return node}
 function label(title,input){return el("label",{},[el("span",{text:title}),input])}
-const numericFields=["brightness","white_bursts","duration","fps","white_interval_ms","white_hold_ms","motion_speed","color_energy"];
+const numericFields=["brightness","white_bursts","duration","fps","white_interval_ms","white_hold_ms","white_tail_ms","motion_speed","color_energy"];
 function setDirty(){dirty=true;$("checkResults").replaceChildren();$("dirty").hidden=false;$("saveStatus").textContent=$("tuningStatus").textContent="Save to update the preview and live output.";buttons()}
 function setPill(id,text,kind=""){const n=$(id);n.className="pill "+kind;n.replaceChildren(el("i"),document.createTextNode(text))}
 function fmtTime(seconds){const n=Math.max(0,Math.floor(seconds));return Math.floor(n/60)+":"+String(n%60).padStart(2,"0")}
-function renderForm(){for(const key of [...numericFields,"white_scope","target","timezone"])$(key).value=draft[key];updateValues();renderControllers();suggestNetwork();buttons()}
-function updateValues(){$("brightnessVal").textContent=draft.brightness+"%";$("whiteBurstsVal").textContent=draft.white_bursts+"%";$("durationVal").textContent=draft.duration+"s";$("fpsVal").textContent=draft.fps+" FPS";$("whiteIntervalVal").textContent=draft.white_interval_ms/1000+"s";$("whiteHoldVal").textContent=draft.white_hold_ms+"ms";$("motionSpeedVal").textContent=draft.motion_speed+"%";$("colorEnergyVal").textContent=draft.color_energy+"%";
+function renderForm(){for(const key of [...numericFields,"white_scope","white_style","cue_enabled","target","timezone"])$(key).value=draft[key];updateValues();renderControllers();suggestNetwork();buttons()}
+function updateValues(){$("brightnessVal").textContent=draft.brightness+"%";$("whiteBurstsVal").textContent=draft.white_bursts+"%";$("durationVal").textContent=draft.duration+"s";$("fpsVal").textContent=draft.fps+" FPS";$("whiteIntervalVal").textContent=draft.white_interval_ms/1000+"s";$("whiteHoldVal").textContent=draft.white_hold_ms+"ms";$("whiteTailVal").textContent=draft.white_tail_ms+"ms";$("tailSetting").hidden=draft.white_style!=="flashbulb";$("motionSpeedVal").textContent=draft.motion_speed+"%";$("colorEnergyVal").textContent=draft.color_energy+"%";
  const d=draft.duration,interval=draft.white_interval_ms/1000,hold=draft.white_hold_ms/1000,release=Math.min(.42,Math.max(.05,interval-hold-.14-.08));
  const windows=draft.white_scope==="throughout"?[[0,d*.96]]:draft.white_scope==="opening_finale"?[[0,d*.23],[d*.74,d*.96]]:[[0,d*.23]];
- let count=0;for(let n=0;n<=Math.floor(d*.96/interval);n++){const peak=n*interval;if(windows.some(([a,b])=>Math.max(0,peak-.14)>=a-1e-9&&peak+hold+release<=b+1e-9))count++}
+ let count=0;
+ if(draft.white_style==="flashbulb"){
+  for(const [a,b] of windows){let peak=a+(a>0 ? .035 : 0),n=0;while(peak+hold<=b){const gap=interval*[1,1,1.25,2][n%4],tail=Math.min(draft.white_tail_ms/1000*(n%4===3?1.65:.72),gap-hold-.035-.10);if(peak+hold+tail<=b+1e-9)count++;peak+=gap;n++}}
+ }else{for(let n=0;n<=Math.floor(d*.96/interval);n++){const peak=n*interval;if(windows.some(([a,b])=>Math.max(0,peak-.14)>=a-1e-9&&peak+hold+release<=b+1e-9))count++}}
  $("flashCount").textContent=draft.white_bursts?count+" synchronized flashes per show.":"White flashes disabled.";
 }
 function updateField(obj,key,val){obj[key]=val;setDirty();if(key==="ip"||key==="name")renderDiscovery()}
 for(const k of numericFields){$(k).addEventListener("input",()=>{updateField(draft,k,Number($(k).value));updateValues()})}
-$("white_scope").addEventListener("change",()=>{updateField(draft,"white_scope",$("white_scope").value);updateValues()});
+for(const key of ["white_scope","white_style"]){$(key).addEventListener("change",()=>{updateField(draft,key,$(key).value);updateValues()})}
+$("cue_enabled").addEventListener("change",()=>updateField(draft,"cue_enabled",$("cue_enabled").value==="true"));
 for(const k of ["target","timezone"]){$(k).addEventListener("input",()=>updateField(draft,k,$(k).value))}
 function localSubnet(ip){
  const parts=String(ip).split(".");
@@ -105,7 +109,6 @@ $("addController").onclick=()=>{draft.controllers.push({name:"New controller",ip
 function busy(){return status&&["preparing","running","waiting","stopping"].includes(status.job.state)}
 function buttons(){if(!cfg)return;const locked=busy()||cfg.armed||actionBusy;
  $("save").disabled=$("saveTuning").disabled=!dirty||locked;$("check").disabled=dirty||busy()||actionBusy;$("run").disabled=dirty||busy()||actionBusy;
- $("relayTest").disabled=dirty||locked||draft.controllers.filter(d=>d.enabled&&(d.relay_pixels||[]).length).length!==1;
  $("stop").disabled=!busy()||status.job.state==="stopping"||actionBusy;
  $("arm").disabled=actionBusy||(!cfg.armed&&(dirty||busy()));$("arm").textContent=cfg.armed?"Disarm scheduled show":"Arm midnight show";$("arm").className=(cfg.armed?"danger":"primary")+" full";
  $("addController").disabled=locked||draft.controllers.length>=8;
@@ -141,7 +144,7 @@ function renderSetupChecks(devices){
    ])))
   ]);
   if(c.outputs.length){
-   details.append(el("div",{class:"setup-outputs"},[el("strong",{text:"WLED outputs"}),...c.outputs.map(o=>el("p",{class:"small",text:o.start+"–"+o.end+" · "+o.count+" pixels · "+(o.binary?"Binary on/off (power relay candidate)":o.network?"Network"+(o.target?" → "+o.target:""):"Local output")}))]));
+   details.append(el("div",{class:"setup-outputs"},[el("strong",{text:"WLED outputs"}),...c.outputs.map(o=>el("p",{class:"small",text:o.start+"–"+o.end+" · "+o.count+" pixels · "+(o.binary?"Binary on/off · verify purpose"+(o.gpio!==undefined?" · GPIO "+o.gpio:""):o.network?"Network"+(o.target?" → "+o.target:""):"Local output")}))]));
   }
   details.open=c.status==="error"||c.status==="review";
   return details;
@@ -156,18 +159,15 @@ $("check").onclick=async()=>{
  catch(e){$("checkResults").textContent=e.message;toast(e.message,true)}
  finally{actionBusy=false;buttons()}
 };
-$("run").onclick=async()=>{if(await ask("Test the show on your house?","This sends the full 10-second countdown and "+cfg.duration+"-second celebration to every enabled WLED controller, with white bursts "+(cfg.white_bursts?"enabled":"off")+". Stop at any time.","Start live test")){try{await action("/api/run",{})}catch{}}};
-$("relayTest").onclick=async()=>{
- if(await ask("Test confirmed power relay?","First ensure the relay and lights are already on in WLED. This sends 12 seconds of steady red, green, blue and warm colour to the single enabled relay-equipped controller, at no more than 20% LED output and 15 FPS. All verified power relay pixels stay on. Confirm the relay powers these lights and stop if power cycles.","Run relay test")){try{await action("/api/relay-test",{})}catch{}}
-};
+$("run").onclick=async()=>{if(await ask("Test the show on your house?","This sends "+(cfg.cue_enabled?"the one-minute warning, ready glow, final countdown":"the 10-second countdown")+" and "+cfg.duration+"-second celebration to every enabled WLED controller, with white bursts "+(cfg.white_bursts?"enabled":"off")+". Stop at any time.","Start live test")){try{await action("/api/run",{})}catch{}}};
 $("stop").onclick=()=>action("/api/stop",{}).catch(()=>{});
 $("arm").onclick=async()=>{if(cfg.armed){try{await action("/api/disarm",{});toast("Schedule disarmed.")}catch{};return}
- if(await ask("Arm the scheduled show?","Real lights will start automatically 10 seconds before "+cfg.target.replace("T"," ")+" ("+cfg.timezone+"). Confirm that both controllers have power and their realtime settings are configured.","Arm schedule")){try{await action("/api/arm",{});toast("Schedule armed. You can close this page.")}catch{}}
+ if(await ask("Arm the scheduled show?","Real lights will start automatically "+lead()+" seconds before "+cfg.target.replace("T"," ")+" ("+cfg.timezone+"). Confirm that all enabled controllers and LED power supplies are already on normally and realtime settings are configured.","Arm schedule")){try{await action("/api/arm",{});toast("Schedule armed. You can close this page.")}catch{}}
 };
 function updateClock(){if(!status)return;const now=Date.now()+serverSkew;
  try{$("clock").textContent=new Date(now+status.local_offset*1000).toISOString().slice(11,19);$("clockLabel").textContent=cfg.timezone.replaceAll("_"," ").split("/").pop().toUpperCase()+" TIME"}catch{}
- const delta=status.target_epoch-now/1000-10;
- if(delta<0)$("until").textContent="Countdown time has passed";else{const n=Math.floor(delta),d=Math.floor(n/86400),h=Math.floor(n%86400/3600),m=Math.floor(n%3600/60),s=n%60;$("until").textContent=(d?d+"d ":"")+String(h).padStart(2,"0")+"h "+String(m).padStart(2,"0")+"m "+String(s).padStart(2,"0")+"s until countdown";}
+ const delta=status.target_epoch-now/1000-lead();
+ if(delta<0)$("until").textContent="First cue time has passed";else{const n=Math.floor(delta),d=Math.floor(n/86400),h=Math.floor(n%86400/3600),m=Math.floor(n%3600/60),s=n%60;$("until").textContent=(d?d+"d ":"")+String(h).padStart(2,"0")+"h "+String(m).padStart(2,"0")+"m "+String(s).padStart(2,"0")+"s until first cue";}
  if(status.job.state==="running"){$("liveProgressBar").style.width=Math.max(0,Math.min(100,(now/1000-status.job.started)/(status.job.total_seconds||total())*100))+"%"}
 }
 async function refreshLogs(force=false){
@@ -199,13 +199,18 @@ $("copyLogs").onclick=async()=>{
  catch{area.focus();area.select();try{if(document.execCommand("copy")){$("diagStatus").textContent="Logs copied.";return}}catch{}$("diagStatus").textContent="Logs selected. Use your device’s Copy command."}
 };
 setInterval(refreshLogs,1500);
-function total(){return 10+(cfg?.duration??60)}
-function updateTimeline(){const timeline=$("timeline");timeline.replaceChildren(...[[10,"#f5b74e"],[cfg.duration*.23,"#bd69fb"],[cfg.duration*.25,"#46dbe1"],[cfg.duration*.26,"#4e7cf4"],[cfg.duration*.26,"#f5d9a2"]].map(([n,c])=>{const a=el("div");a.style.flex=n;a.style.background=c;return a}));$("scrub").max=total();const dev=cfg.controllers.filter(d=>d.enabled),count=dev.reduce((s,d)=>s+d.runs.reduce((a,r)=>a+r.count,0),0);const relayCount=dev.reduce((s,d)=>s+(d.relay_pixels||[]).length,0);$("previewSummary").textContent=(count-relayCount)+" LED pixels"+(relayCount?" + "+relayCount+" relay":"")+" · "+dev.length+" controller"+(dev.length!==1?"s":"")+" · no commands sent"}
+function lead(){return cfg?.cue_enabled?60:10}
+function total(){return lead()+(cfg?.duration??60)}
+function updateTimeline(){const timeline=$("timeline");timeline.replaceChildren(...[(cfg.cue_enabled?[6,"#29c5da"]:null),(cfg.cue_enabled?[44,"#a38545"]:null),[10,"#f5b74e"],[cfg.duration*.23,"#bd69fb"],[cfg.duration*.25,"#46dbe1"],[cfg.duration*.26,"#4e7cf4"],[cfg.duration*.26,"#f5d9a2"]].filter(Boolean).map(([n,c])=>{const a=el("div");a.style.flex=n;a.style.background=c;return a}));$("scrub").max=total();$("cueLegend").hidden=!cfg.cue_enabled;$("previewCue").hidden=!cfg.cue_enabled;$("scheduleLead").textContent=cfg.cue_enabled?"One-minute warning starts 60 seconds earlier":"Countdown starts 10 seconds earlier";const dev=cfg.controllers.filter(d=>d.enabled),count=dev.reduce((s,d)=>s+d.runs.reduce((a,r)=>a+r.count,0),0);const relayCount=dev.reduce((s,d)=>s+(d.relay_pixels||[]).length,0);$("previewSummary").textContent=(count-relayCount)+" LED pixels"+(relayCount?" + "+relayCount+" relay":"")+" · "+dev.length+" controller"+(dev.length!==1?"s":"")+" · no commands sent"}
 $("play").onclick=()=>{if(previewT>=total())previewT=0;playing=!playing;$("play").textContent=playing?"❚❚ Pause":"▶ Play";lastTick=performance.now();requestFrame(true)};
-$("restart").onclick=()=>{previewT=0;lastTick=performance.now();requestFrame(true)};
+function jump(t,play=false){previewT=t;if(play){playing=true;$("play").textContent="❚❚ Pause"}lastTick=performance.now();requestFrame(true)}
+$("restart").onclick=()=>jump(0);
+$("previewCue").onclick=()=>jump(0,true);
+$("previewCountdown").onclick=()=>jump(lead()-10,true);
+$("previewMidnight").onclick=()=>jump(lead(),true);
 $("scrub").oninput=()=>{previewT=Number($("scrub").value);lastTick=performance.now();requestFrame(true)};
-function previewLabels(){$("scrub").value=previewT;$("elapsed").textContent=fmtTime(previewT)+" / "+fmtTime(total());$("previewTime").textContent=previewT<10?"T−"+String(Math.ceil(10-previewT)).padStart(2,"0")+"s":"T+"+fmtTime(previewT-10)}
-async function requestFrame(force=false){if(!cfg)return;previewLabels();if(inFlight){if(force)pendingFrame=true;return;}inFlight=true;lastFetch=performance.now();try{latestFrame=await api("/api/preview?t="+previewT.toFixed(3));$("phase").textContent=latestFrame.phase;draw(latestFrame)}catch(e){$("phase").textContent="Preview unavailable"}finally{inFlight=false;if(pendingFrame){pendingFrame=false;requestFrame(true)}}}
+function previewLabels(){$("scrub").value=previewT;$("elapsed").textContent=fmtTime(previewT)+" / "+fmtTime(total());$("previewTime").textContent=previewT<lead()?"T−"+String(Math.ceil(lead()-previewT)).padStart(2,"0")+"s":"T+"+fmtTime(previewT-lead())}
+async function requestFrame(force=false){if(!cfg)return;previewLabels();if(inFlight){if(force)pendingFrame=true;return;}inFlight=true;lastFetch=performance.now();try{latestFrame=await api("/api/preview?full=1&t="+previewT.toFixed(3));$("phase").textContent=latestFrame.phase;draw(latestFrame)}catch(e){$("phase").textContent="Preview unavailable"}finally{inFlight=false;if(pendingFrame){pendingFrame=false;requestFrame(true)}}}
 function animate(now){if(playing){previewT=Math.min(total(),previewT+Math.max(0,(now-lastTick)/1000));previewLabels();if(now-lastFetch>65)requestFrame();if(previewT>=total()){playing=false;$("play").textContent="▶ Play";requestFrame(true)}}lastTick=now;requestAnimationFrame(animate)}
 const canvas=$("canvas"),ctx=canvas.getContext("2d");
 function draw(frame){
