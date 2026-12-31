@@ -1,0 +1,132 @@
+"""Deterministic, time-based RGB show renderer and DDP transport."""
+import colorsys
+import math
+import struct
+from functools import lru_cache
+
+COUNTDOWN = 10
+PALETTE = [(255,49,95), (25,205,255), (255,190,24), (155,62,255), (40,255,145), (255,110,30)]
+GOLD = (255,178,42)
+SILVER = (195,225,255)
+
+def clamp(v):
+    return max(0.0, min(1.0, v))
+
+def pulse(x, c, width):
+    return math.exp(-((x-c)/width)**2)
+
+def hsv(h, s=0.94, v=1):
+    return tuple(255*c for c in colorsys.hsv_to_rgb(h % 1,s,clamp(v)))
+
+def phase(t, duration):
+    if t < COUNTDOWN:
+        return "Countdown"
+    p = (t-COUNTDOWN)/duration
+    if p < .23: return "Midnight fireworks"
+    if p < .48: return "Prismatic chase"
+    if p < .74: return "Comet storm"
+    if p < .96: return "Golden finale"
+    if p < 1: return "Fade out"
+    return "Complete"
+
+def blend(*layers):
+    return tuple(min(255, sum(c[i]*a for c,a in layers)) for i in range(3))
+
+@lru_cache(maxsize=128)
+def positions(count, reverse):
+    return tuple((count-1-i if reverse else i)/max(1,count-1) for i in range(count))
+
+def color_at(t, duration, x, row):
+    if t < COUNTDOWN:
+        tick = int(max(0,t))
+        f = max(0,t)-tick
+        # Each second builds the line; a smooth pulse moves outward from its center.
+        progress = (tick+1)/COUNTDOWN
+        fill = clamp((progress/2 - abs(x-.5))*45+.5)
+        ring = pulse(abs(x-.5),f*.56,.04)*((1-f)**.5)
+        return blend((GOLD,.12*fill+.83*ring), (SILVER,.15*ring))
+    s = t-COUNTDOWN
+    p = s/duration
+    if p>=1: return (0,0,0)
+    if p<.23:
+        layers=[(GOLD,.045)]
+        # Expanding spatial explosions, intentionally not an all-house strobe.
+        beat=int(s/.68)
+        for n in range(max(0,beat-2),beat+1):
+            age=s-n*.68
+            center=[.5,.18,.82,.36,.68][(n+row)%5]
+            radius=age*.62
+            strength=clamp(1-age/1.28)
+            edge=pulse(abs(x-center),radius,.027+age*.012)
+            core=pulse(x,center,.055)*clamp(1-age*3)
+            layers.append((PALETTE[(n+row)%len(PALETTE)],strength*(.96*edge+.55*core)))
+            layers.append((SILVER,.4*edge*strength))
+        return blend(*layers)
+    if p<.48:
+        local=s-duration*.23
+        direction=1 if row%2==0 else -1
+        wave=.5+.5*math.sin(2*math.pi*(x*3-direction*local*.9+row*.17))
+        wave2=.5+.5*math.sin(2*math.pi*(x*5+direction*local*.58))
+        return blend((hsv(x*1.45-direction*local*.19+row*.14),.14+.65*wave**2),
+                     (SILVER,.23*wave2**8))
+    if p<.74:
+        local=s-duration*.48
+        layers=[((25,40,110),.11)]
+        for n in range(6):
+            direction=1 if (n+row)%2==0 else -1
+            center=((local*(.48+n*.1)+n*.193+row*.1)%1.4)-.2
+            if direction<0: center=1-center
+            ahead=(center-x)*direction
+            tail=math.exp(-max(0,ahead)*16) if ahead>=0 else 0
+            head=pulse(x,center,.019)
+            layers.append((PALETTE[(n+row)%len(PALETTE)],.64*tail+.7*head))
+            layers.append((SILVER,.50*head))
+        return blend(*layers)
+    local=s-duration*.74
+    fade=clamp((1-p)/.04)
+    # Gold/silver waves and localized bursts build toward the finale.
+    wave=.14+.62*(.5+.5*math.sin(2*math.pi*(x*3.5-local*.95+row*.25)))**2
+    wave2=(.5+.5*math.sin(2*math.pi*(x*7+local*.69-row*.19)))**9
+    center=.5+.38*math.sin(local*.8+row*.7)
+    ring=pulse(abs(x-center),(local*.48)%1.0,.035)
+    return tuple(c*fade for c in blend((GOLD,wave), (SILVER,.78*wave2+.35*ring)))
+
+def render(config,t):
+    """Return one RGB byte buffer per enabled controller and its visual run data."""
+    result=[]
+    row=0
+    scale=config["brightness"]/100
+    for controller in config["controllers"]:
+        if not controller["enabled"]: continue
+        data=bytearray()
+        runs=[]
+        hidden=set(controller["hidden"])
+        for run in controller["runs"]:
+            start=len(data)//3
+            indexes=positions(run["count"],run["reverse"])
+            for i,x in enumerate(indexes):
+                color=(0,0,0) if start+i in hidden else color_at(t,config["duration"],x,row)
+                data.extend(int(max(0,min(255,v*scale))) for v in color)
+            # Preview visually left-to-right, regardless of data transmission direction.
+            raw=data[start*3:]
+            if run["reverse"]:
+                raw=b"".join(raw[i:i+3] for i in range(len(raw)-3,-1,-3))
+            runs.append({"name":run["name"],"count":run["count"],"rgb":bytes(raw).hex()})
+            row+=1
+        result.append((controller,bytes(data),runs))
+    return result
+
+def ddp_packets(data,seq=1):
+    """Version 1, RGB24, display destination; final packet pushes the frame."""
+    if len(data)%3: raise ValueError("RGB data must contain complete pixels")
+    for offset in range(0,len(data),1440):
+        chunk=data[offset:offset+1440]
+        flags=0x40 | (1 if offset+len(chunk)==len(data) else 0)
+        yield struct.pack("!BBBBIH",flags,seq,0x0B,1,offset,len(chunk))+chunk
+        seq=seq%15+1
+
+def send_frame(sock,data,ip,seq):
+    for packet in ddp_packets(data,seq):
+        sock.sendto(packet,(ip,4048))
+        seq=seq%15+1
+    return seq

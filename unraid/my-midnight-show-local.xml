@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Container version="2">
+  <Name>midnight-show</Name>
+  <Repository>midnight-show:local</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project/>
+  <Overview>Local WLED light-show controller with roofline preview, DDP streaming to multiple controllers, live testing, and scheduled midnight launch. Build the local image from the Midnight Show source before installing this local-build template. Keep this application on a trusted LAN.</Overview>
+  <Category>HomeAutomation: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8099]/</WebUI>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--restart unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Build midnight-show:local using the supplied Dockerfile first. WLED devices must be reachable on the LAN over HTTP and UDP 4048.</Requires>
+  <Config Name="WebUI Port" Target="8099" Default="8099" Mode="tcp" Description="Host TCP port for the Midnight Show web interface." Type="Port" Display="always" Required="true" Mask="false">8099</Config>
+  <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/midnight-show" Mode="rw" Description="Persistent settings, controller layout, and schedule." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/midnight-show</Config>
+  <Config Name="Time Zone" Target="TZ" Default="America/Vancouver" Mode="" Description="Container timezone. The show timezone is separately editable in the web interface." Type="Variable" Display="always" Required="true" Mask="false">America/Vancouver</Config>
+  <Config Name="Config File" Target="CONFIG_PATH" Default="/data/config.json" Mode="" Description="Persistent JSON configuration inside the container." Type="Variable" Display="advanced" Required="true" Mask="false">/data/config.json</Config>
+</Container>

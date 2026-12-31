@@ -1,0 +1,14 @@
+__pycache__/
+tests/
+*.pyc
+README.md
+.git/
+.github/
+.gitignore
+unraid/
+config.json
+config.tmp
+.env
+.env.*
+data/
+appdata/

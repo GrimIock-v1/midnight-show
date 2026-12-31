@@ -1,0 +1,65 @@
+name: Test and publish Docker image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build container
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t midnight-show:ci .
+
+      - name: Run tests in container
+        run: |
+          docker run --rm -v "${GITHUB_WORKSPACE}/tests:/app/tests:ro" \
+            midnight-show:ci python -m unittest discover -s tests -v
+
+      - name: Smoke-test HTTP endpoints
+        run: |
+          docker run -d --name midnight-smoke -p 127.0.0.1:18099:8099 midnight-show:ci
+          trap 'docker logs midnight-smoke || true; docker rm -fv midnight-smoke || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18099/api/status > /tmp/midnight-status.json; then break; fi
+            sleep 1
+          done
+          python3 -c 'import json; j=json.load(open("/tmp/midnight-status.json")); assert not j["config"]["armed"]'
+          curl -fsS http://127.0.0.1:18099/ | grep -q "Midnight Show"
+          curl -fsS "http://127.0.0.1:18099/api/preview?t=12" | python3 -c 'import sys,json; assert len(json.load(sys.stdin)["rows"]) > 0'
+
+      - name: Publish to GitHub Container Registry
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io || true' EXIT
+          docker tag midnight-show:ci "$image:sha-$GITHUB_SHA"
+          docker tag midnight-show:ci "$image:latest"
+          docker push "$image:sha-$GITHUB_SHA"
+          docker push "$image:latest"

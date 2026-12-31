@@ -1,0 +1,122 @@
+import copy
+import json
+import os
+import socket
+import struct
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import app
+import engine
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        self.c=app.default_config()
+
+    def test_render_all_phases_and_exact_lengths(self):
+        for t in (0,9.95,10,18,25,40,55,68,70):
+            result=engine.render(self.c,t)
+            self.assertEqual(len(result),1)
+            _,data,runs=result[0]
+            self.assertEqual(len(data),384*3)
+            self.assertEqual([r["count"] for r in runs],[188,196])
+            self.assertLessEqual(max(data),int(255*.35))
+            self.assertEqual(len(bytes.fromhex(runs[0]["rgb"])),188*3)
+        self.assertEqual(engine.render(self.c,70)[0][1],bytes(384*3))
+
+    def test_hidden_and_reverse(self):
+        self.c["controllers"][0]["hidden"]=[67,258]
+        d=engine.render(self.c,13.3)[0][1]
+        self.assertEqual(d[67*3:68*3],b"\x00"*3)
+        self.assertEqual(d[258*3:259*3],b"\x00"*3)
+        self.c["controllers"][0]["hidden"]=[]
+        a=engine.render(self.c,27)[0][1][:188*3]
+        self.c["controllers"][0]["runs"][0]["reverse"]=True
+        b=engine.render(self.c,27)[0][1][:188*3]
+        self.assertEqual(b,b"".join(a[i:i+3] for i in range(len(a)-3,-1,-3)))
+
+    def test_packet_format_and_boundaries(self):
+        data=bytes([12,34,56])*1001
+        packets=list(engine.ddp_packets(data,14))
+        self.assertEqual(len(packets),3)
+        for index,p in enumerate(packets):
+            flag,seq,typ,dest,offset,length=struct.unpack("!BBBBIH",p[:10])
+            self.assertEqual(flag,0x41 if index==2 else 0x40)
+            self.assertEqual(seq,[14,15,1][index])
+            self.assertEqual((typ,dest,offset,length),(0x0B,1,index*1440,len(p)-10))
+            self.assertLessEqual(len(p),1450)
+        self.assertEqual(b"".join(p[10:] for p in packets),data)
+
+    def test_udp_real_datagrams(self):
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as rx,socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as tx:
+            rx.bind(("127.0.0.1",4048)); rx.settimeout(.5)
+            data=bytes([40,80,120])*501
+            self.assertEqual(engine.send_frame(tx,data,"127.0.0.1",15),2)
+            self.assertEqual(b"".join(rx.recv(2048)[10:] for _ in range(2)),data)
+
+class AppTests(unittest.TestCase):
+    def setUp(self):
+        self.c=app.default_config()
+        self.c["controllers"][0]["ip"]="127.0.0.1"
+        self.c["duration"]=20
+        self.c["fps"]=10
+
+    def test_validation(self):
+        self.assertEqual(app.validate(self.c),self.c)
+        for key,value in (("brightness",101),("fps",0),("duration",10),("timezone","Bogus/TZ")):
+            c=copy.deepcopy(self.c);c[key]=value
+            with self.assertRaises(ValueError):app.validate(c)
+        c=copy.deepcopy(self.c);c["controllers"][0]["ip"]="8.8.8.8"
+        with self.assertRaises(ValueError):app.validate(c)
+        c=copy.deepcopy(self.c);c["controllers"][0]["ip"]=""
+        with self.assertRaises(ValueError):app.require_targets(c)
+
+    def test_target_timezone(self):
+        self.c["target"]="2027-01-01T00:00"
+        self.assertEqual(app.target_epoch(self.c),1798786800) # 2027-01-01 07:00 UTC (BC permanent daylight time)
+
+    def test_settings_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(app,"CONFIG",Path(tmp)/"config.json"):
+            self.c["armed"]=True
+            app.save_config(self.c)
+            self.assertEqual(app.load_config(),self.c)
+
+    def test_worker_sends_and_stops(self):
+        calls=[]
+        app.STOP.clear()
+        def fake_send(sock,data,ip,seq):
+            calls.append((ip,len(data)))
+            app.STOP.set()
+            return seq
+        with patch.object(app,"connections",return_value=[{"ok":True}]),patch.object(app,"send_frame",side_effect=fake_send):
+            app.worker(self.c,"test")
+        self.assertEqual(calls,[("127.0.0.1",1152)])
+        self.assertEqual(app.JOB["state"],"stopped")
+        app.STOP.clear()
+
+    def test_worker_blocks_invalid_connection(self):
+        app.STOP.clear()
+        with patch.object(app,"connections",return_value=[{"name":"Digi-Quad","ok":False,"message":"Count mismatch"}]),patch.object(app,"send_frame") as send:
+            app.worker(self.c,"test")
+            send.assert_not_called()
+        self.assertEqual(app.JOB["state"],"error")
+
+    def test_scheduled_alignment(self):
+        app.STOP.clear()
+        seen=[]
+        start=time.time()+.12
+        def fake_render(c,elapsed):
+            seen.append(elapsed)
+            app.STOP.set()
+            return []
+        with patch.object(app,"connections",return_value=[{"ok":True}]),patch.object(app,"render",side_effect=fake_render):
+            app.worker(self.c,"schedule",start)
+        self.assertGreaterEqual(time.time(),start)
+        self.assertLess(seen[0],.1)
+        app.STOP.clear()
+
+if __name__=="__main__":
+    unittest.main()

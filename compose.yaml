@@ -1,0 +1,12 @@
+services:
+  midnight-show:
+    build: .
+    container_name: midnight-show
+    restart: unless-stopped
+    ports:
+      - "8099:8099"
+    environment:
+      TZ: America/Vancouver
+      CONFIG_PATH: /data/config.json
+    volumes:
+      - /mnt/user/appdata/midnight-show:/data
