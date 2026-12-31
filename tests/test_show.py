@@ -263,6 +263,73 @@ class AppTests(unittest.TestCase):
         with patch.object(app,"read_wled_info",side_effect=TimeoutError),patch.object(app,"log_event"):
             self.assertFalse(app.diagnostic_one(self.c["controllers"][0])["reachable"])
 
+    def setup_payloads(self,count=87):
+        return {
+            "/json/si":{"info":{"ver":"0.15.0","leds":{"count":count,"rgbw":True,"maxpwr":5000},"live":False,"wifi":{"rssi":-58}},"state":{"bri":128,"on":True,"lor":0}},
+            "/json/cfg":{"if":{"live":{"en":True,"mso":False,"offset":0,"rlm":False,"timeout":25,"no-gc":False,"maxbri":False}},
+                         "hw":{"led":{"total":count,"ins":[{"start":0,"len":count,"type":22,"pin":[2]}]}},
+                         "nw":{"ins":[{"ssid":"PRIVATE_SSID","psk":"SECRET_VALUE"}]}}
+        }
+
+    def test_setup_check_pass_and_sensitive_fields_not_logged(self):
+        d=self.c["controllers"][0];d["runs"]=[{"name":"Living room","count":87,"reverse":False}]
+        payloads=self.setup_payloads()
+        with patch.object(app,"read_wled_info",side_effect=lambda ip,timeout,path:payloads[path]) as read,patch.object(app,"log_event") as log:
+            result=app.setup_check_one(d,{d["ip"]})
+        self.assertEqual(result["status"],"pass")
+        self.assertEqual(result["actual_pixels"],87)
+        self.assertEqual(result["outputs"],[{"start":0,"end":86,"count":87,"type":22,"network":False}])
+        self.assertEqual([call.args[2] for call in read.call_args_list],["/json/si","/json/cfg"])
+        log.assert_called_once_with("controller_setup",**result)
+        self.assertNotIn("SECRET_VALUE",json.dumps(result));self.assertNotIn("PRIVATE_SSID",json.dumps(result))
+        self.assertNotIn("SECRET_VALUE",str(log.call_args))
+
+    def test_setup_check_detects_configuration_issues_and_virtual_target(self):
+        d=self.c["controllers"][0];d.update(name="Quad",ip="10.0.0.11",
+            runs=[{"name":"Roof","count":509,"reverse":False},{"name":"Door","count":130,"reverse":False}])
+        payloads=self.setup_payloads(639)
+        info=payloads["/json/si"]["info"];info["live"]=True;info["wifi"]["rssi"]=-80
+        payloads["/json/si"]["state"].update(bri=20,lor=2)
+        config=payloads["/json/cfg"]
+        config["if"]["live"].update(en=False,mso=True,offset=5,timeout=2)
+        config["hw"]["led"]["ins"]=[{"start":0,"len":509,"type":22,"pin":[2]},{"start":509,"len":130,"type":80,"pin":[10,0,0,12]}]
+        with patch.object(app,"read_wled_info",side_effect=lambda ip,timeout,path:payloads[path]),patch.object(app,"log_event"):
+            result=app.setup_check_one(d,{"10.0.0.11","10.0.0.12"})
+            self.assertEqual(result["status"],"error")
+            self.assertEqual(result["outputs"][1]["target"],"10.0.0.12")
+            alerts={f["label"]:f["level"] for f in result["checks"]}
+            for label in ("Existing realtime stream","Receive UDP realtime","Main segment only","Realtime LED offset","Realtime timeout","Wi-Fi signal","WLED brightness","Duplicate network target"):
+                self.assertEqual(alerts[label],"warning",label)
+            self.assertEqual(alerts["Realtime override"],"error")
+            result=app.setup_check_one(d,{"10.0.0.11"})
+            self.assertFalse(any(f["label"]=="Duplicate network target" for f in result["checks"]))
+
+    def test_setup_check_unavailable_config_and_count_mismatch(self):
+        d=self.c["controllers"][0];d["runs"]=[{"name":"Living room","count":87,"reverse":False}]
+        payloads=self.setup_payloads()
+        def read(ip,timeout,path):
+            if path=="/json/cfg": raise ValueError("Access unavailable")
+            return payloads[path]
+        with patch.object(app,"read_wled_info",side_effect=read),patch.object(app,"log_event"):
+            result=app.setup_check_one(d,{d["ip"]})
+            self.assertEqual(result["status"],"review")
+            self.assertTrue(any(f["level"]=="unknown" for f in result["checks"]))
+            payloads["/json/si"]["info"]["leds"]["count"]=90
+            self.assertEqual(app.setup_check_one(d,{d["ip"]})["status"],"error")
+        with patch.object(app,"read_wled_info",side_effect=TimeoutError),patch.object(app,"log_event"):
+            self.assertEqual(app.setup_check_one(d,{d["ip"]})["status"],"error")
+
+    def test_setup_check_includes_disabled_without_writing_config(self):
+        self.c["controllers"][0]["runs"]=[{"name":"Living room","count":87,"reverse":False}]
+        initial=copy.deepcopy(self.c)
+        payloads=self.setup_payloads()
+        with patch.object(app,"read_wled_info",side_effect=lambda ip,timeout,path:payloads[path]) as read,patch.object(app,"log_event"):
+            result=app.setup_checks(self.c)
+        self.assertEqual(self.c,initial)
+        self.assertEqual([d["status"] for d in result],["pass","skipped"])
+        self.assertEqual(read.call_count,2)
+        self.assertFalse(app.DIAGNOSTIC_LOCK.locked())
+
     def test_target_timezone(self):
         self.c["target"]="2027-01-01T00:00"
         self.assertEqual(app.target_epoch(self.c),1798786800) # 2027-01-01 07:00 UTC (BC permanent daylight time)

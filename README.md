@@ -25,7 +25,7 @@ A dependency-free Python 3.12 web app that previews and streams a custom New Yea
 
 3. Open the web interface on your Unraid server at port 8099.
 4. Use **Find WLED** in the WLED controllers section or enter your Digi-Quad's IP manually. The defaults are 188 lower roof pixels and 196 upper roof pixels, in that order, totaling 384. Verify against WLED's logical count. Enable the optional Digi-Uno, enter its IP, and replace its placeholder 50 pixels with the actual count. Add other WLED controllers (including Dig-Next-2) using Add controller; set the real LED count and ensure powered outputs are enabled. Add runs as needed. Enter optional hidden logical pixel indexes only if appropriate for your current LED map.
-5. Save settings, click **Check connections**, preview the show, then perform a real-light test while watching the house.
+5. Save settings, click **Check controller setup**, preview the show, then perform a real-light test while watching the house.
 
 The Docker image build requires access to Docker Hub for `python:3.12-slim` unless it is already cached. Port 8099 is a chosen default; change the host mapping if another service uses it.
 
@@ -84,6 +84,14 @@ The timezone defaults to **America/Vancouver** and the date defaults to January 
 10-second gold countdown, customizable white flashes interleaved with multicolored fireworks, opposing prismatic chases, comet trails, gold/silver finale and fade. Adjust flash interval (1.25–5 seconds), hold (100–400 ms), placement, colour speed (50–200%) and intensity (50–150%). White flashes stay synchronized, finish before fade-out and never exceed the master brightness cap. Colour controls do not change the countdown or phase lengths. Save settings before previewing or running. Older saved configurations receive defaults for new tuning fields without changing their other settings. Celebration length is adjustable from 20–180 seconds, stream FPS from 10–40, and RGB brightness from 1–100%. Per-controller runs concatenate in the declared pixel order. Run reverse changes direction; hidden pixels are sent black. The optional roof drawing is schematic, not derived from a house photo.
 
 Preview and live streaming share the same Python animation engine. The preview never sends any DDP.
+
+## Check controller setup
+
+Save settings, stop any test, and click **Check controller setup** in Live controls. It performs read-only requests to the saved controller addresses, including disabled entries that have an IP. It compares the WLED logical count against the Midnight Show runs and checks realtime override, existing live streams, receive-realtime settings, main-segment-only mode, LED offset, timeout, brightness, gamma, available Wi-Fi/current information and LED output ranges. It identifies virtual network outputs that point at another directly enabled controller, such as a Digi-Quad forwarding to a Digi-Uno. It doesn't change WLED settings, write to its configuration, or send DDP. Only selected fields and findings, not the full WLED config or credentials, are returned or logged.
+
+An **error** flags a definite issue such as a mismatched pixel count or realtime override; **review** flags possible issues and settings that could not be read (for example PIN-protected config); **passed** means no detected issues, not proof that wiring, colour order, network delivery, current limits or physical mapping are correct. A real-light test remains necessary. The scheduled show still uses the existing quick connection check rather than fetching all configuration immediately before midnight.
+
+For a whole-strip DDP test, verify **Config → Sync Interfaces**: Receive UDP realtime enabled, main segment only disabled, realtime offset 0 unless intentional, and live override off. DDP uses UDP 4048; the E1.31/Art-Net port field does not need to be changed to 4048. Keep deliberate LED maps and electrical current limits, and check your WLED main brightness if the effect is too dim.
 
 ## Troubleshooting
 

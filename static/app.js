@@ -10,7 +10,7 @@ async function api(path,body){const r=await fetch(path,body===undefined?{cache:"
 function el(tag,props={},children=[]){const node=document.createElement(tag);for(const [k,v] of Object.entries(props)){if(k==="class")node.className=v;else if(k==="text")node.textContent=v;else if(k.startsWith("on"))node.addEventListener(k.slice(2),v);else if(k==="disabled"||k==="checked")node[k]=v;else node.setAttribute(k,v)}for(const child of children)node.append(child);return node}
 function label(title,input){return el("label",{},[el("span",{text:title}),input])}
 const numericFields=["brightness","white_bursts","duration","fps","white_interval_ms","white_hold_ms","motion_speed","color_energy"];
-function setDirty(){dirty=true;$("dirty").hidden=false;$("saveStatus").textContent=$("tuningStatus").textContent="Save to update the preview and live output.";buttons()}
+function setDirty(){dirty=true;$("checkResults").replaceChildren();$("dirty").hidden=false;$("saveStatus").textContent=$("tuningStatus").textContent="Save to update the preview and live output.";buttons()}
 function setPill(id,text,kind=""){const n=$(id);n.className="pill "+kind;n.replaceChildren(el("i"),document.createTextNode(text))}
 function fmtTime(seconds){const n=Math.max(0,Math.floor(seconds));return Math.floor(n/60)+":"+String(n%60).padStart(2,"0")}
 function renderForm(){for(const key of [...numericFields,"white_scope","target","timezone"])$(key).value=draft[key];updateValues();renderControllers();suggestNetwork();buttons()}
@@ -126,7 +126,34 @@ function applyState(s,replace=false){
 async function refresh(){if(statusBusy)return;statusBusy=true;try{const s=await api("/api/status");if(!actionBusy)applyState(s)}catch(e){setPill("connection","Server offline","bad")}finally{statusBusy=false}}
 async function action(path,body,replace=false){if(actionBusy)return;actionBusy=true;buttons();try{const s=await api(path,body);applyState(s,replace);return s}catch(e){toast(e.message,true);throw e}finally{actionBusy=false;buttons()}}
 $("save").onclick=$("saveTuning").onclick=async()=>{try{await action("/api/config",draft,true);toast("Settings saved.")}catch{}};
-$("check").onclick=async()=>{if(actionBusy)return;actionBusy=true;buttons();$("checkResults").textContent="Checking controllers…";try{const r=await api("/api/check",{});$("checkResults").replaceChildren(...r.checks.map(c=>el("div",{class:"check-row"+(c.ok?" ok":"")},[el("strong",{text:c.name+" · "+c.ip}),el("p",{text:c.message})])))}catch(e){$("checkResults").textContent=e.message;toast(e.message,true)}finally{actionBusy=false;buttons()}};
+function renderSetupChecks(devices){
+ const names={pass:"Passed",review:"Review",error:"Needs attention",skipped:"Skipped"};
+ const levels={pass:"✓",warning:"!",error:"×",unknown:"?",info:"·"};
+ const rows=devices.map(c=>{
+  const badge=el("span",{class:"setup-badge "+c.status,text:names[c.status]||"Review"});
+  const details=el("details",{class:"setup-result "+c.status},[
+   el("summary",{},[el("span",{class:"setup-name",text:c.name+(c.enabled?"":" (disabled)")}),badge]),
+   el("p",{class:"small",text:(c.ip||"No IP")+" · "+c.expected_pixels+" configured"+(c.actual_pixels===null?"":" / "+c.actual_pixels+" reported")}),
+   el("div",{class:"setup-findings"},c.checks.map(f=>el("div",{class:"setup-finding "+f.level},[
+    el("strong",{text:levels[f.level]+" "+f.label}),el("p",{text:f.message})
+   ])))
+  ]);
+  if(c.outputs.length){
+   details.append(el("div",{class:"setup-outputs"},[el("strong",{text:"WLED outputs"}),...c.outputs.map(o=>el("p",{class:"small",text:o.start+"–"+o.end+" · "+o.count+" pixels · "+(o.network?"Network"+(o.target?" → "+o.target:""):"Local output")}))]));
+  }
+  details.open=c.status==="error"||c.status==="review";
+  return details;
+ });
+ const active=devices.filter(c=>c.enabled),issues=active.filter(c=>c.status!=="pass").length;
+ $("checkResults").replaceChildren(el("p",{class:"small",text:active.length?issues?issues+" enabled controller"+(issues===1?" needs":"s need")+" review.":"No issues detected on enabled controllers. Still test the physical lights.":"No controllers enabled for the show."}),...rows);
+}
+$("check").onclick=async()=>{
+ if(actionBusy)return;
+ actionBusy=true;buttons();$("checkResults").textContent="Reading WLED controller settings…";
+ try{const r=await api("/api/setup-check",{});renderSetupChecks(r.controllers)}
+ catch(e){$("checkResults").textContent=e.message;toast(e.message,true)}
+ finally{actionBusy=false;buttons()}
+};
 $("run").onclick=async()=>{if(await ask("Test the show on your house?","This sends the full 10-second countdown and "+cfg.duration+"-second celebration to every enabled WLED controller, with white bursts "+(cfg.white_bursts?"enabled":"off")+". Stop at any time.","Start live test")){try{await action("/api/run",{})}catch{}}};
 $("stop").onclick=()=>action("/api/stop",{}).catch(()=>{});
 $("arm").onclick=async()=>{if(cfg.armed){try{await action("/api/disarm",{});toast("Schedule disarmed.")}catch{};return}

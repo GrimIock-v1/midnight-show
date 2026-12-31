@@ -272,6 +272,155 @@ def diagnostics(c):
     finally:
         DIAGNOSTIC_LOCK.release()
 
+def object_field(obj,key):
+    value=obj.get(key) if isinstance(obj,dict) else None
+    return value if isinstance(value,dict) else {}
+
+def setup_check_one(d,enabled_ips):
+    """Inspect selected WLED settings, never return or log the raw config."""
+    expected=sum(r["count"] for r in d["runs"])
+    result={"name":d["name"],"ip":d["ip"],"enabled":d["enabled"],"expected_pixels":expected,
+            "actual_pixels":None,"checks":[],"outputs":[]}
+    def finding(level,label,message):
+        result["checks"].append({"level":level,"label":label,"message":message})
+    def finish():
+        levels={f["level"] for f in result["checks"]}
+        result["status"]="error" if "error" in levels else "review" if "warning" in levels or "unknown" in levels else "pass"
+        if not d["ip"] and not d["enabled"]: result["status"]="skipped"
+        log_event("controller_setup",**result)
+        return result
+
+    ip=d["ip"]
+    if not ip:
+        finding("error" if d["enabled"] else "info","IP address","Set an IP address." if d["enabled"] else "Disabled and not assigned an IP.")
+        return finish()
+    try:
+        payload=read_wled_info(ip,2.5,"/json/si")
+        info=object_field(payload,"info")
+        state=object_field(payload,"state")
+        leds=object_field(info,"leds")
+        actual=leds.get("count")
+        if type(actual) is not int or actual<1: raise ValueError("Invalid WLED LED count.")
+        result["actual_pixels"]=actual
+        version=info.get("ver")
+        finding("pass","Reachability","WLED responds"+(" · firmware "+version[:50] if isinstance(version,str) else "")+".")
+        finding("pass" if actual==expected else "error","Logical pixel count",
+                f"Midnight Show: {expected}; WLED: {actual}." + ("" if actual==expected else " Correct your run counts before testing."))
+        live=info.get("live")
+        if live is True:
+            finding("warning","Existing realtime stream","WLED is receiving realtime data. Stop other senders or allow the previous stream to time out before testing.")
+        elif live is False:
+            finding("pass","Existing realtime stream","No active realtime stream reported.")
+        else:
+            finding("unknown","Existing realtime stream","Firmware did not report realtime status.")
+        lor=state.get("lor")
+        if type(lor) is int and lor in (0,1,2):
+            finding("pass" if lor==0 else "error","Realtime override",
+                    "Off (0)." if lor==0 else f"Override mode {lor} is active. Disable live-data override in WLED to accept the show.")
+        else:
+            finding("unknown","Realtime override","Check that live-data override is off in WLED.")
+        rssi=object_field(info,"wifi").get("rssi")
+        if type(rssi) is int and -120<=rssi<0:
+            finding("warning" if rssi<=-75 else "info","Wi-Fi signal",
+                    f"{rssi} dBm."+(" Weak signal may cause missing or uneven frames." if rssi<=-75 else ""))
+        if state.get("on") is False:
+            finding("warning","WLED power state","WLED reports off. Ensure the LED power supply/output is active before a test.")
+        if leds.get("rgbw") is True:
+            finding("info","Colour channels","RGBW detected. Midnight Show streams RGB; WLED handles white-channel behaviour based on its LED settings.")
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,http.client.HTTPException) as e:
+        finding("error","Reachability",f"Could not read WLED state and info ({type(e).__name__}). Check the IP, power and network.")
+        return finish()
+
+    try:
+        cfg=read_wled_info(ip,2.5,"/json/cfg")
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,http.client.HTTPException):
+        cfg={}
+    live_cfg=object_field(object_field(cfg,"if"),"live")
+    if not live_cfg:
+        finding("unknown","Realtime configuration","Settings not available through the API. Open WLED → Config → Sync Interfaces and verify realtime settings manually.")
+    else:
+        recv=live_cfg.get("en")
+        if type(recv) is bool:
+            finding("pass" if recv else "warning","Receive UDP realtime",
+                    "Enabled." if recv else "Disabled. Enable Receive UDP realtime in Sync Interfaces for normal network realtime use.")
+        else: finding("unknown","Receive UDP realtime","Setting not reported; check Sync Interfaces.")
+        mso=live_cfg.get("mso")
+        if type(mso) is bool:
+            finding("warning" if mso else "pass","Main segment only",
+                    "Enabled. Realtime output is limited to the main segment; disable to address the entire logical strip." if mso else "Disabled; the stream can address the whole logical strip.")
+        else: finding("unknown","Main segment only","Setting not reported; check Sync Interfaces.")
+        off=live_cfg.get("offset")
+        if type(off) is int:
+            finding("pass" if off==0 else "warning","Realtime LED offset",
+                    f"{off} pixels."+(" Verify this deliberate offset against your Midnight Show mapping." if off else ""))
+        else: finding("unknown","Realtime LED offset","Setting not reported; confirm it is 0 unless deliberately offset.")
+        mapping=live_cfg.get("rlm")
+        if mapping is True:
+            finding("info","Respect LED maps","Enabled. Confirm your WLED LED map matches the expected logical layout; keep intentional mapping.")
+        timeout=live_cfg.get("timeout")
+        if type(timeout) is int and timeout>=0:
+            ms=timeout*100
+            finding("warning" if ms<500 or ms>=10000 else "pass","Realtime timeout",
+                    f"{ms} ms."+(" A very short timeout can interrupt playback on packet loss." if ms<500 else " A long timeout may delay return to your preset." if ms>=10000 else ""))
+        gamma=live_cfg.get("no-gc")
+        if type(gamma) is bool:
+            finding("info","Realtime gamma correction","Disabled." if gamma else "Enabled; gamma correction can make lower channel values appear dimmer.")
+        forced=live_cfg.get("maxbri")
+        if type(forced) is bool:
+            finding("info","Force max brightness","Enabled. WLED ignores its regular brightness slider for realtime; keep current limits appropriate." if forced else "Disabled. WLED's regular brightness can additionally reduce the incoming stream.")
+    brightness=state.get("bri")
+    if type(brightness) is int and 0<=brightness<=255:
+        weak=brightness<64 and live_cfg.get("maxbri") is not True
+        finding("warning" if weak else "info","WLED brightness",
+                f"{brightness}/255 ({round(brightness/255*100)}%)."+(" Low WLED brightness may make colour frames barely visible. Check at conservative output levels." if weak else ""))
+    hw_led=object_field(object_field(cfg,"hw"),"led")
+    limit=leds.get("maxpwr",hw_led.get("maxpwr"))
+    if type(limit) is int and limit>=0:
+        finding("warning" if limit==0 else "info","Reported current limit",
+                f"{limit} mA global limit reported." if limit else "No global current limit reported. Verify per-output limits and power supply ratings; do not raise limits blindly.")
+
+    buses=hw_led.get("ins")
+    if not isinstance(buses,list):
+        finding("unknown","LED output layout","Output definitions not available. Verify start indexes, lengths, LED types and colour order in LED Preferences.")
+    else:
+        for bus in buses[:32]:
+            if not isinstance(bus,dict): continue
+            start,n,typ=bus.get("start"),bus.get("len"),bus.get("type")
+            if type(start) is not int or type(n) is not int or type(typ) is not int or start<0 or n<1: continue
+            network=80<=typ<=95
+            row={"start":start,"end":start+n-1,"count":n,"type":typ,"network":network}
+            if network:
+                pins=bus.get("pin")
+                if isinstance(pins,list) and len(pins)>=4 and all(type(v) is int and 0<=v<=255 for v in pins[:4]):
+                    target=str(ipaddress.IPv4Address(bytes(pins[:4])))
+                    if any(ipaddress.IPv4Address(target) in net for net in LOCAL_NETS[:3]):
+                        row["target"]=target
+                        if d["enabled"] and target in enabled_ips:
+                            finding("warning","Duplicate network target",f"Pixels {start}–{start+n-1} are forwarded to {target}, which is also enabled directly in Midnight Show. Disable its separate entry if this controller already drives it.")
+                finding("info","Virtual network output",
+                        f"Logical pixels {start}–{start+n-1} are sent to a network output"+(f" at {row['target']}." if "target" in row else "."))
+            if start+n>actual:
+                finding("warning","Output index range",f"Output {start}–{start+n-1} exceeds WLED's reported logical count {actual}. Verify LED Preferences.")
+            result["outputs"].append(row)
+        if not result["outputs"]:
+            finding("unknown","LED output layout","No recognizable LED output ranges reported. Verify LED Preferences manually.")
+        else:
+            finding("info","LED output layout",f"{len(result['outputs'])} output(s) reported. Physical wiring and colour order still require a visual test.")
+    return finish()
+
+def setup_checks(c):
+    # Include disabled configured devices so they can be verified before enabling;
+    # never contact an address outside the validated saved controller list.
+    devices=c["controllers"]
+    enabled_ips={d["ip"] for d in devices if d["enabled"] and d["ip"]}
+    if not DIAGNOSTIC_LOCK.acquire(blocking=False):
+        raise ValueError("A WLED status check is already running.")
+    try:
+        with ThreadPoolExecutor(max_workers=min(8,len(devices))) as pool:
+            return list(pool.map(lambda d:setup_check_one(d,enabled_ips),devices))
+    finally:
+        DIAGNOSTIC_LOCK.release()
+
 def update_job(**values):
     with LOCK: JOB.update(values)
 
@@ -444,6 +593,11 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/api/diagnostics":
                 with LOCK: c=copy.deepcopy(SETTINGS)
                 return self.reply({"controllers":diagnostics(c)})
+            if path=="/api/setup-check":
+                with LOCK:
+                    if is_busy(): raise ValueError("Stop the live show before checking configuration.")
+                    c=copy.deepcopy(SETTINGS)
+                return self.reply({"controllers":setup_checks(c)})
             if path=="/api/run":
                 with LOCK:
                     if SETTINGS["armed"] and target_epoch(SETTINGS)-time.time()<COUNTDOWN+SETTINGS["duration"]+20:
