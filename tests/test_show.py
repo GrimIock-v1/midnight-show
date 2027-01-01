@@ -382,55 +382,76 @@ class AppTests(unittest.TestCase):
         cfg["if"]["live"]["dmx"]={"addr":1}
         return payloads
 
-    def test_relay_config_migration_and_overlap(self):
+    def test_retired_relay_settings_are_ignored(self):
         c=self.relay_config()
-        self.assertEqual(app.validate(c),c)
-        old=copy.deepcopy(c)
-        for d in old["controllers"]: del d["relay_pixels"]
-        self.assertEqual(app.validate(old)["controllers"][0]["relay_pixels"],[])
+        c["controllers"][0]["relay_pixels"]=[86,999]
         c["controllers"][0]["hidden"]=[86]
-        with self.assertRaises(ValueError): app.validate(c)
+        normalized=app.validate(c)
+        self.assertNotIn("relay_pixels",normalized["controllers"][0])
+        self.assertEqual(normalized["controllers"][0]["hidden"],[86])
+        self.assertEqual(normalized["controllers"][0]["runs"][0]["count"],87)
 
-    def test_relay_held_on_across_countdown_color_white_and_fade(self):
-        c=self.relay_config()
-        c["white_interval_ms"]=750
-        c["white_scope"]="throughout"
-        for reverse in (True,False):
-            c["controllers"][0]["runs"][0]["reverse"]=reverse
-            for t in (0,.1,3,9.99,10,10.35,11.11,18,25,29.8,30):
-                _,data,runs=engine.render(c,t)[0]
-                self.assertEqual(len(data),261)
-                self.assertEqual(data[258:],bytes([255])*3)
-                self.assertLessEqual(max(data[:258]),int(255*.35))
-                preview=bytes.fromhex(runs[0]["rgb"])
-                self.assertEqual(preview[:3] if reverse else preview[-3:],bytes(3))
-                info=app.frame_stats(data,[86])
-                self.assertEqual(info["relays_on"],[86])
-                self.assertLessEqual(max(info["peak_rgb"]),int(255*.35))
-
-    def test_relay_guard_blocks_unassigned_bad_mapping_and_off(self):
-        c=self.relay_config(); d=c["controllers"][0]; p=self.relay_payload(); state=p["/json/si"]["state"]; cfg=p["/json/cfg"]
-        self.assertEqual(app.relay_guard(d,cfg,state),[86])
-        for key,value in (("rlm",True),("mso",True),("offset",1)):
-            bad=copy.deepcopy(cfg);bad["if"]["live"][key]=value
-            with self.assertRaises(ValueError):app.relay_guard(d,bad,state)
-        bad=copy.deepcopy(cfg);bad["if"]["live"]["dmx"]["addr"]=4
-        with self.assertRaises(ValueError):app.relay_guard(d,bad,state)
-        bad=copy.deepcopy(cfg);bad["hw"]["led"]["ins"][0]["len"]=87
-        with self.assertRaises(ValueError):app.relay_guard(d,bad,state)
-        for bad_state in ({**state,"on":False},{**state,"lor":2}):
-            with self.assertRaises(ValueError):app.relay_guard(d,cfg,bad_state)
-        with self.assertRaises(ValueError):app.relay_guard(d,{},state)
-        with self.assertRaises(ValueError):app.relay_guard({**d,"relay_pixels":[]},cfg,state)
-        with patch.object(app,"read_wled_info",side_effect=lambda ip,to,path:p[path]):
+    def test_non_light_output_omitted_without_relay_checks(self):
+        c=app.validate(self.relay_config());d=c["controllers"][0]
+        payload=self.relay_payload()
+        payload["/json/cfg"]["if"]["live"]["rlm"]=True
+        payload["/json/si"]["state"]["on"]=False
+        payload["/json/si"]["info"]["maps"]=[]
+        for mapping in (True,False):
+            payload["/json/cfg"]["if"]["live"]["rlm"]=mapping
+            with patch.object(app,"read_wled_info",side_effect=lambda ip,to,path:payload[path]):
+                result=app.check_one(d)
+                self.assertTrue(result["ok"],result["message"])
+                self.assertEqual(result["excluded_pixels"],[86])
+            with patch.object(app,"read_wled_info",side_effect=lambda ip,to,path:payload[path]),patch.object(app,"log_event"):
+                checked=app.setup_check_one(d,{d["ip"]})
+                self.assertNotEqual(checked["status"],"error")
+                self.assertTrue(checked["outputs"][-1]["binary"])
+        # No config response must not create a relay-specific block.
+        with patch.object(app,"read_wled_info",side_effect=lambda ip,to,path:payload["/json/si"] if path=="/json/si" else {}):
             self.assertTrue(app.check_one(d)["ok"])
-            self.assertFalse(app.check_one({**d,"relay_pixels":[]})["ok"])
-        with patch.object(app,"read_wled_info",side_effect=lambda ip,to,path:p[path]),patch.object(app,"log_event"):
-            result=app.setup_check_one({**d,"relay_pixels":[]},{d["ip"]})
-            self.assertEqual(result["status"],"error")
-            self.assertTrue(result["outputs"][-1]["binary"])
-            self.assertEqual(result["outputs"][-1]["gpio"],5)
-            self.assertTrue(any("Usermods" in check["message"] for check in result["checks"]))
+
+    def test_automatic_exclusion_respects_reported_led_map(self):
+        c=app.validate(self.relay_config());d=c["controllers"][0]
+        payload=self.relay_payload()
+        payload["/json/si"]["info"]["maps"]=[{"id":0}]
+        payload["/json/si"]["state"]["ledmap"]=0
+        payload["/json/cfg"]["if"]["live"]["rlm"]=True
+        mapping=list(range(87));mapping[4],mapping[86]=mapping[86],mapping[4]
+        payload["/ledmap.json"]={"map":mapping}
+        with patch.object(app,"read_wled_info",side_effect=lambda ip,to,path:payload[path]):
+            result=app.check_one(d)
+        self.assertTrue(result["ok"])
+        self.assertIn(4,result["excluded_pixels"])
+
+    def test_sparse_ddp_never_writes_non_light_channels(self):
+        data=bytes([120,40,80])*87
+        only=list(engine.ddp_packets(data,1,[86]))
+        self.assertEqual(len(only),1)
+        self.assertEqual(struct.unpack("!BBBBIH",only[0][:10]),(0x41,1,0x0B,1,0,258))
+        self.assertEqual(len(only[0][10:]),258)
+        packets=list(engine.ddp_packets(data,14,[4,86]))
+        self.assertEqual(len(packets),2)
+        self.assertEqual(struct.unpack("!BBBBIH",packets[0][:10]),(0x40,14,0x0B,1,0,12))
+        self.assertEqual(struct.unpack("!BBBBIH",packets[1][:10]),(0x41,15,0x0B,1,15,243))
+        self.assertEqual(list(engine.ddp_packets(bytes(3),1,[0])),[])
+
+    def test_worker_automatically_omits_non_light_output(self):
+        c=app.validate(self.relay_config())
+        d=c["controllers"][0]
+        payload=self.relay_payload()
+        app.STOP.clear()
+        sent=[]
+        def send(sock,data,ip,seq,excluded):
+            sent.extend(engine.ddp_packets(data,seq,excluded))
+            app.STOP.set()
+            return seq+len(sent)
+        with patch.object(app,"read_wled_info",side_effect=lambda ip,to,path:payload[path]),patch.object(app,"send_frame",side_effect=send),patch.object(app,"log_event"):
+            app.worker(c,"test")
+        self.assertEqual(len(sent),1)
+        self.assertEqual(len(sent[0]),10+258)
+        self.assertEqual(app.JOB["state"],"stopped")
+        app.STOP.clear()
 
     def test_flashbulb_rhythm_and_bounded_envelopes(self):
         for duration in (20,60,180):
@@ -456,7 +477,8 @@ class AppTests(unittest.TestCase):
         self.assertLess(engine.flashbulb_mix(.15,60,750,100,550,"throughout"),1)
 
     def test_cue_timeline_and_center_out(self):
-        c=self.relay_config()
+        c=app.validate(self.relay_config())
+        c["controllers"][0]["_excluded_pixels"]=[86]
         self.assertEqual(engine.lead_seconds(c),60)
         self.assertEqual(engine.show_time(c,0),-50)
         self.assertEqual(engine.show_time(c,50),0)
@@ -471,7 +493,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(engine.cue_color(-43,.1),engine.cue_color(-1,.9))
         for elapsed in (0,1,5.99,6,49.99,50,59.99,60,60.75,79.99):
             _,data,_=engine.render(c,engine.show_time(c,elapsed))[0]
-            self.assertEqual(data[-3:],bytes([255]*3))
+            self.assertEqual(data[-3:],bytes(3))
             self.assertLessEqual(max(data[:-3]),int(255*.35))
         c["cue_enabled"]=False
         self.assertEqual(engine.lead_seconds(c),10)
@@ -497,8 +519,9 @@ class AppTests(unittest.TestCase):
                 self.assertAlmostEqual(events[1][0]-events[0][0],1/6.5)
                 self.assertEqual(len(events),13)
 
-    def test_camera_pop_spreads_and_fades_and_relay_stays_on(self):
-        c=self.relay_config()
+    def test_camera_pop_spreads_and_fades_and_binary_is_omitted(self):
+        c=app.validate(self.relay_config())
+        c["controllers"][0]["_excluded_pixels"]=[86]
         c.update(white_style="camera_drop",white_bursts=100,camera_rate=65,camera_intro_ms=2000,camera_spread=11,camera_tail_ms=275)
         d=c["controllers"][0]
         start=engine.camera_overlay(0,d,c,0)
@@ -514,7 +537,7 @@ class AppTests(unittest.TestCase):
             self.assertNotIn(86,overlay)
             self.assertLessEqual(len(overlay),3*7)
             _,data,_=engine.render(c,10+t)[0]
-            self.assertEqual(data[-3:],bytes([255]*3))
+            self.assertEqual(data[-3:],bytes(3))
             self.assertLessEqual(max(data[:-3]),cap)
             # Never send the whole living-room strip full white at the rapid local rate.
             white=sum(data[i:i+3]==bytes([cap]*3) for i in range(0,258,3))
@@ -524,7 +547,8 @@ class AppTests(unittest.TestCase):
         self.assertNotIn(bytes([cap]*3),[engine.render(c,10)[0][1][i:i+3] for i in range(0,258,3)])
 
     def test_club_drop_starts_after_intro_and_preserves_brightness(self):
-        c=self.relay_config()
+        c=app.validate(self.relay_config())
+        c["controllers"][0]["_excluded_pixels"]=[86]
         c["white_style"]="camera_drop"
         c["white_scope"]="throughout"
         c["duration"]=60
@@ -537,7 +561,7 @@ class AppTests(unittest.TestCase):
         frames=[]
         for t in (12,12.1,12.2,12.5,13,15,18):
             data=engine.render(c,t)[0][1]
-            self.assertEqual(data[-3:],bytes([255]*3))
+            self.assertEqual(data[-3:],bytes(3))
             self.assertLessEqual(max(data[:-3]),cap)
             colors=[data[i:i+3] for i in range(0,258,3)]
             self.assertGreater(sum(max(v)!=min(v) for v in colors),70)

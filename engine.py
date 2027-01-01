@@ -197,7 +197,7 @@ def camera_events(lengths,excluded,rate_tenths,intro_ms,spread,device_number):
 def camera_overlay(s,controller,tuning,device_number):
     duration=tuning["camera_intro_ms"]/1000
     if not 0<=s<duration or not tuning["white_bursts"]: return {}
-    excluded=tuple(sorted(set(controller["hidden"])|set(controller.get("relay_pixels",[]))))
+    excluded=tuple(sorted(set(controller["hidden"])|set(controller.get("_excluded_pixels",[]))))
     events=camera_events(tuple(r["count"] for r in controller["runs"]),excluded,
                          tuning["camera_rate"],tuning["camera_intro_ms"],tuning["camera_spread"],device_number)
     tail=tuning["camera_tail_ms"]/1000
@@ -349,17 +349,12 @@ def render(config,t):
         data=bytearray()
         runs=[]
         hidden=set(controller["hidden"])
-        relays=set(controller.get("relay_pixels",[]))
+        excluded=set(controller.get("_excluded_pixels",[]))
         for run in controller["runs"]:
             start=len(data)//3
             indexes=positions(run["count"],run["reverse"])
             for i,x in enumerate(indexes):
-                if start+i in relays:
-                    # Verified binary outputs are control channels, not lights.
-                    # ON stays full and constant, even when the visible strip fades.
-                    data.extend((255,255,255))
-                    continue
-                if start+i in hidden:
+                if start+i in excluded or start+i in hidden:
                     color=(0,0,0)
                 elif local_opening:
                     # Dim coloured background makes small camera flashes visible.
@@ -374,10 +369,6 @@ def render(config,t):
                 data.extend(int(max(0,min(255,v*scale))) for v in color)
             # Preview visually left-to-right, regardless of data transmission direction.
             raw=bytearray(data[start*3:])
-            for index in relays:
-                if start<=index<start+run["count"]:
-                    offset=(index-start)*3
-                    raw[offset:offset+3]=bytes(3)
             if run["reverse"]:
                 raw=b"".join(raw[i:i+3] for i in range(len(raw)-3,-1,-3))
             runs.append({"name":run["name"],"count":run["count"],"rgb":bytes(raw).hex()})
@@ -385,17 +376,26 @@ def render(config,t):
         result.append((controller,bytes(data),runs))
     return result
 
-def ddp_packets(data,seq=1):
-    """Version 1, RGB24, display destination; final packet pushes the frame."""
+def ddp_chunks(data,excluded=()):
+    """Yield only contiguous included pixel ranges, with original byte offsets."""
     if len(data)%3: raise ValueError("RGB data must contain complete pixels")
-    for offset in range(0,len(data),1440):
-        chunk=data[offset:offset+1440]
-        flags=0x40 | (1 if offset+len(chunk)==len(data) else 0)
+    n=len(data)//3
+    start=0
+    for stop in sorted({i for i in excluded if 0<=i<n}|{n}):
+        for offset in range(start*3,stop*3,1440):
+            yield offset,data[offset:min(stop*3,offset+1440)]
+        start=stop+1
+
+def ddp_packets(data,seq=1,excluded=()):
+    """Version 1 RGB24, sparse addresses if requested, final packet pushes."""
+    chunks=list(ddp_chunks(data,excluded))
+    for i,(offset,chunk) in enumerate(chunks):
+        flags=0x40 | (i==len(chunks)-1)
         yield struct.pack("!BBBBIH",flags,seq,0x0B,1,offset,len(chunk))+chunk
         seq=seq%15+1
 
-def send_frame(sock,data,ip,seq):
-    for packet in ddp_packets(data,seq):
+def send_frame(sock,data,ip,seq,excluded=()):
+    for packet in ddp_packets(data,seq,excluded):
         sock.sendto(packet,(ip,4048))
         seq=seq%15+1
     return seq

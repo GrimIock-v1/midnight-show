@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from zoneinfo import ZoneInfo
-from engine import COUNTDOWN, render, phase, send_frame, TUNING_DEFAULTS, TUNING_RANGES, WHITE_SCOPES, WHITE_STYLES, lead_seconds, show_time
+from engine import COUNTDOWN, render, phase, send_frame, ddp_chunks, TUNING_DEFAULTS, TUNING_RANGES, WHITE_SCOPES, WHITE_STYLES, lead_seconds, show_time
 
 ROOT=Path(__file__).resolve().parent
 CONFIG=Path(os.environ.get("CONFIG_PATH","/data/config.json"))
@@ -37,10 +37,10 @@ def default_config():
     return {"brightness":35,**TUNING_DEFAULTS,"duration":60,"fps":25,"timezone":TZ,
         "target":f"{year}-01-01T00:00","armed":False,
         "controllers":[
-          {"name":"Digi-Quad","ip":"","enabled":True,"hidden":[],"relay_pixels":[],"runs":[
+          {"name":"Digi-Quad","ip":"","enabled":True,"hidden":[],"runs":[
             {"name":"Lower roof","count":188,"reverse":False},
             {"name":"Upper roof","count":196,"reverse":False}]},
-          {"name":"Digi-Uno","ip":"","enabled":False,"hidden":[],"relay_pixels":[],"runs":[
+          {"name":"Digi-Uno","ip":"","enabled":False,"hidden":[],"runs":[
             {"name":"Extra run","count":50,"reverse":False}]}
         ]}
 
@@ -121,12 +121,9 @@ def validate(raw):
         hidden=d["hidden"]
         if not isinstance(hidden,list) or len(hidden)>count: raise ValueError("Invalid hidden pixel list.")
         hidden=sorted({integer(h,0,count-1,"Hidden pixel index") for h in hidden})
-        raw_relays=d.get("relay_pixels",[])
-        if not isinstance(raw_relays,list) or len(raw_relays)>count: raise ValueError("Invalid power relay pixel list.")
-        relays=sorted({integer(h,0,count-1,"Power relay pixel index") for h in raw_relays})
-        if set(hidden)&set(relays): raise ValueError(f"{name}: a power relay pixel cannot also be hidden.")
+        # Retired relay_pixels is deliberately ignored on old saved configurations.
         if enabled: total+=count
-        devices.append({"name":name,"ip":ip,"enabled":enabled,"runs":normalized,"hidden":hidden,"relay_pixels":relays})
+        devices.append({"name":name,"ip":ip,"enabled":enabled,"runs":normalized,"hidden":hidden})
     if total>MAX_PIXELS: raise ValueError(f"Maximum {MAX_PIXELS} enabled pixels total.")
     c["controllers"]=devices
     return c
@@ -216,48 +213,54 @@ def discover(value):
     finally:
         DISCOVERY_LOCK.release()
 
-def binary_outputs(cfg):
-    """Return verified type-40 logical indexes or None if unreadable.
-    Reject overlap with an ordinary light output or invalid binary ranges."""
+def binary_outputs(cfg,count):
+    """Read reported non-light binary output addresses. No user assignment."""
     buses=object_field(object_field(cfg,"hw"),"led").get("ins")
     if not isinstance(buses,list) or not buses: return None
-    ranges=[]
+    indexes=set()
     for bus in buses:
-        if not isinstance(bus,dict): return None
-        start,n,typ=bus.get("start"),bus.get("len"),bus.get("type")
-        if any(type(v) is not int for v in (start,n,typ)) or start<0 or n<1: return None
-        if typ==40 and n!=1: raise ValueError("WLED reports an invalid binary output length.")
-        ranges.append((start,start+n,typ))
-    binary=sorted({a for a,b,t in ranges if t==40})
-    if any(a<=i<b and t!=40 for i in binary for a,b,t in ranges):
-        raise ValueError("A binary output overlaps an ordinary LED output. Verify LED Preferences.")
-    return binary
+        if not isinstance(bus,dict) or bus.get("type")!=40: continue
+        start,n=bus.get("start"),bus.get("len")
+        if type(start) is int and type(n) is int and 0<=start<count and n>0:
+            indexes.update(range(start,min(start+n,count)))
+    return sorted(indexes)
 
-def relay_guard(d,cfg,state):
-    relays=d.get("relay_pixels",[])
-    actual=binary_outputs(cfg)
-    if actual is None:
-        if relays: raise ValueError("Cannot verify configured power relay outputs. Check WLED configuration access.")
-        # Preserve support for older or protected firmware, but report unknown.
-        return None
-    if set(actual)!=set(relays):
-        if actual:
-            raise ValueError(f"WLED binary output(s) {actual} must be identified before streaming. A binary LED bus is not proof of a power relay. Check its GPIO and WLED Usermods; only assign a verified power relay, never animate or hide an unknown control output.")
-        raise ValueError("Configured power relay indexes are not WLED binary outputs.")
-    if relays:
-        live=object_field(object_field(cfg,"if"),"live")
-        if live.get("rlm") is not False:
-            raise ValueError("For a power relay, turn off Respect LED maps in this controller's Sync Interfaces to verify direct pixel addressing.")
-        if live.get("mso") is not False or live.get("offset")!=0:
-            raise ValueError("For power relay control, disable Use main segment only and set Realtime LED offset to 0.")
-        addr=object_field(live,"dmx").get("addr")
-        if addr is not None and addr!=1:
-            raise ValueError("For power relay control, set the DMX start address to 1.")
-        if state.get("on") is not True:
-            raise ValueError("Turn on the lights normally in WLED and confirm the power relay is on before streaming to a relay-equipped controller.")
-        if state.get("lor") != 0:
-            raise ValueError("Turn off WLED live-data override before controlling a power relay.")
-    return actual
+def stream_exclusions(d,cfg,state,info,count):
+    """Automatically omit non-light outputs; never require relay setup or
+    intentionally send on/off values to the omitted logical channels."""
+    binary=binary_outputs(cfg,count)
+    if binary is None: return [],"Output types not available; logical layout not verified."
+    if not binary: return [],""
+    live=object_field(object_field(cfg,"if"),"live")
+    effective=set(binary)
+    notes=[]
+    # Apply a reported active custom map when WLED says realtime respects it.
+    if live.get("rlm") is True:
+        map_id=state.get("ledmap",0)
+        maps=info.get("maps")
+        available={v if type(v) is int else v["id"] for v in maps if type(v) is int or (isinstance(v,dict) and type(v.get("id")) is int)} if isinstance(maps,list) else None
+        if type(map_id) is int and 0<=map_id<=255 and (available is None or map_id in available):
+            path="/ledmap.json" if map_id==0 else f"/ledmap{map_id}.json"
+            try:
+                mapping=read_wled_info(d["ip"],1.2,path).get("map")
+                if not isinstance(mapping,list): raise ValueError("Invalid LED map")
+                effective.update(i for i,v in enumerate(mapping[:count]) if type(v) is int and v in binary)
+            except Exception:
+                notes.append("Active LED map could not be verified; check the physical layout.")
+    offset=live.get("offset",0)
+    omitted=set(effective)
+    if type(offset) is int and offset:
+        omitted.update(i-offset for i in effective)
+        notes.append("Realtime offset is nonzero; confirm the physical layout.")
+    if live.get("mso") is True:
+        notes.append("Main-segment-only realtime addressing may differ from the logical layout.")
+    addr=object_field(live,"dmx").get("addr")
+    if type(addr) is int and addr!=1:
+        notes.append("Nondefault network DMX address; confirm realtime addressing.")
+    skipped=sorted(i for i in omitted if 0<=i<count)
+    msg=f"Automatically omitting reported non-light output indexes {skipped} from DDP."
+    if notes: msg+=" "+" ".join(notes)
+    return skipped,msg
 
 def check_one(d):
     count=sum(r["count"] for r in d["runs"])
@@ -274,12 +277,9 @@ def check_one(d):
         else:
             try: config=read_wled_info(d["ip"],2.5,"/json/cfg")
             except (OSError,ValueError,KeyError,TypeError,AttributeError,http.client.HTTPException): config={}
-            try: binary=relay_guard(d,config,state)
-            except ValueError as e:
-                answer["message"]=str(e)
-                return answer
-            answer.update(ok=True,message=f"Reachable · {actual} pixels · WLED {answer['version']}",relay_pixels=binary)
-            if binary is None: answer["message"]+=" · power relay outputs not verified"
+            excluded,note=stream_exclusions(d,config,state,info,count)
+            answer.update(ok=True,message=f"Reachable · {actual} pixels · WLED {answer['version']}",excluded_pixels=excluded)
+            if note: answer["message"]+=" · "+note
     except Exception as e:
         answer["message"]=f"Cannot verify WLED ({type(e).__name__}). Check IP and Wi-Fi."
     return answer
@@ -296,17 +296,16 @@ def log_event(event, **fields):
         LOGS.append(line)
         print(line,flush=True)
 
-def frame_stats(data,relay_pixels=()):
-    """Summarize physical LED colour bytes separately from binary outputs."""
-    lit=colored=0; peaks=[0,0,0]; relays=set(relay_pixels)
+def frame_stats(data,excluded_pixels=()):
+    """Summarize only transmitted LED colour bytes."""
+    lit=colored=0; peaks=[0,0,0]; excluded=set(excluded_pixels)
     for i,(r,g,b) in enumerate(zip(data[0::3],data[1::3],data[2::3])):
-        if i in relays: continue
+        if i in excluded: continue
         lit+=bool(r or g or b)
         colored+=r!=g or g!=b
         peaks=[max(peaks[0],r),max(peaks[1],g),max(peaks[2],b)]
-    return {"pixels":len(data)//3,"lit":lit,"colored":colored,"peak_rgb":peaks,
-            "relay_pixels":sorted(relays),
-            "relays_on":[i for i in sorted(relays) if any(data[i*3:i*3+3])]}
+    return {"pixels":len(data)//3,"pixels_transmitted":len(data)//3-len(excluded),
+            "lit":lit,"colored":colored,"peak_rgb":peaks,"excluded_pixels":sorted(excluded)}
 
 def diagnostic_one(d):
     """GET only: WLED can report realtime mode/source, but not a DDP ACK."""
@@ -470,28 +469,17 @@ def setup_check_one(d,enabled_ips):
                 if isinstance(pins,list) and pins and type(pins[0]) is int and 0<=pins[0]<=255:
                     row["gpio"]=pins[0]
                 gpio=f" on GPIO {row['gpio']}" if "gpio" in row else ""
-                finding("info","Binary on/off output",f"Logical pixel {start}{gpio} is a control output, not an LED. Check its purpose in LED Preferences; QuinLED Multi-Relay is configured separately in Usermods.")
+                finding("info","Binary on/off output",f"Logical pixel {start}{gpio} is a non-light output. It will be omitted from direct DDP animation automatically.")
             result["outputs"].append(row)
         if not result["outputs"]:
             finding("unknown","LED output layout","No recognizable LED output ranges reported. Verify LED Preferences manually.")
         else:
             finding("info","LED output layout",f"{len(result['outputs'])} output(s) reported. Physical wiring and colour order still require a visual test.")
-    # Pin ownership helps distinguish the dedicated WLED relay from a binary LED bus.
-    relay=object_field(object_field(cfg,"hw"),"relay")
-    pin=relay.get("pin")
-    if type(pin) is int and 0<=pin<255:
-        finding("info","WLED dedicated relay",f"GPIO {pin} reported. This is separate from the logical LED stream.")
-    mods=object_field(cfg,"um")
-    if any("relay" in str(key).lower() for key in mods):
-        finding("info","Relay usermod","Relay-related usermod configuration reported. Check Usermods for power relay assignments; the animation does not directly toggle usermod relays.")
-    try:
-        binary=relay_guard(d,cfg,state)
-        if binary:
-            finding("pass","Power relay protection",f"Confirmed binary indexes {binary}; held on independently of animation.")
-        elif binary is None:
-            finding("unknown","Power relay verification","Unable to inspect output types. Confirm no binary power outputs are being animated.")
-    except ValueError as e:
-        finding("error","Power relay protection",str(e))
+    omitted,note=stream_exclusions(d,cfg,state,info,actual)
+    if omitted:
+        finding("info","Non-light outputs",note)
+    elif note:
+        finding("unknown","Output verification",note)
     return finish()
 
 def setup_checks(c):
@@ -518,11 +506,14 @@ def worker(c,source,start_at=None):
     try:
         log_event("show_start",source=source,brightness=c["brightness"],fps=c["fps"],duration=c["duration"],lead_seconds=lead_seconds(c),white_style=c["white_style"],
                   white_bursts=c.get("white_bursts"),white_scope=c.get("white_scope"),
-                  controllers=[{"name":d["name"],"ip":d["ip"],"pixels":sum(r["count"] for r in d["runs"]),"relay_pixels":d.get("relay_pixels",[])} for d in c["controllers"] if d["enabled"]])
+                  controllers=[{"name":d["name"],"ip":d["ip"],"pixels":sum(r["count"] for r in d["runs"])} for d in c["controllers"] if d["enabled"]])
         checks=connections(c)
         for check in checks: log_event("controller_check",**check)
         failures=[d["name"]+": "+d["message"] for d in checks if not d["ok"]]
         if failures: raise ValueError(" | ".join(failures))
+        exclusions={check.get("ip"):check.get("excluded_pixels",[]) for check in checks}
+        for d in c["controllers"]:
+            d["_excluded_pixels"]=exclusions.get(d["ip"],[])
         if STOP.is_set():
             log_event("show_stopped",reason="Cancelled before streaming")
             update_job(state="stopped",message="Cancelled. No frames sent.",started=None); return
@@ -552,8 +543,14 @@ def worker(c,source,start_at=None):
                 for d,data,_ in frames:
                     ip=d["ip"]
                     item=stats.setdefault(ip,{"name":d["name"],"ip":ip,"frames_sent":0,"datagrams_sent":0,"colored_frames_sent":0})
+                    excluded=d.get("_excluded_pixels",[])
+                    chunks=list(ddp_chunks(data,excluded))
+                    if not chunks: continue
                     try:
-                        sequences[ip]=send_frame(sock,data,ip,sequences.get(ip,1))
+                        if excluded:
+                            sequences[ip]=send_frame(sock,data,ip,sequences.get(ip,1),excluded)
+                        else:
+                            sequences[ip]=send_frame(sock,data,ip,sequences.get(ip,1))
                     except OSError as e:
                         log_event("ddp_send_error",name=d["name"],ip=ip,error=str(e))
                         raise
@@ -561,10 +558,10 @@ def worker(c,source,start_at=None):
                     # Count a frame as coloured if any RGB triplet differs,
                     # even if the periodic snapshot happens to hit a white flash.
                     item["colored_frames_sent"]+=bool(data[0::3]!=data[1::3] or data[1::3]!=data[2::3])
-                    item["datagrams_sent"]+=(len(data)+1439)//1440
+                    item["datagrams_sent"]+=len(chunks)
                     if report:
                         log_event("ddp_frame",elapsed_s=round(elapsed,2),phase=current_phase,
-                                  **item,**frame_stats(data,d.get("relay_pixels",[])),target_frame=frame)
+                                  **item,**frame_stats(data,excluded),target_frame=frame)
                 if report:
                     last_report=elapsed
                     last_phase=current_phase
@@ -693,7 +690,7 @@ class Handler(BaseHTTPRequestHandler):
                     c=copy.deepcopy(SETTINGS)
                 return self.reply({"controllers":setup_checks(c)})
             if path=="/api/relay-test":
-                return self.reply({"error":"Live relay test removed. Use the read-only Check controller setup instead."},410)
+                return self.reply({"error":"This obsolete endpoint has been removed. Use Test on lights or Check controller setup."},410)
             if path=="/api/run":
                 with LOCK:
                     if SETTINGS["armed"] and target_epoch(SETTINGS)-time.time()<2*lead_seconds(SETTINGS)+SETTINGS["duration"]+20:

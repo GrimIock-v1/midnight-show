@@ -72,7 +72,7 @@ function renderDiscovery(){
    const add=el("button",{type:"button",class:"scan-add",text:compatible?"+ Add disabled":"Over pixel limit",disabled:!compatible||draft.controllers.length>=8||!canEdit(),onclick:()=>{
     if(!canEdit()||draft.controllers.length>=8||!compatible||draft.controllers.some(d=>d.ip===device.ip))return;
     const runs=[];for(let count=device.count,i=1;count>0;i++){const n=Math.min(2000,count);runs.push({name:"Run "+i,count:n,reverse:false});count-=n}
-    draft.controllers.push({name:device.name,ip:device.ip,enabled:false,hidden:[],relay_pixels:[],runs});
+    draft.controllers.push({name:device.name,ip:device.ip,enabled:false,hidden:[],runs});
     setDirty();renderControllers();toast("Controller added disabled. Verify its runs before enabling.");
    }});
    actions.append(assign,use,add);
@@ -110,13 +110,12 @@ function renderControllers(){const list=$("controllerList");list.replaceChildren
    runs.append(el("div",{class:"run"},[label("Run",rn),label("Pixels",count),rev,rem]));
   });
   const hidden=el("input",{type:"text",value:d.hidden.join(", "),placeholder:"Optional: 67, 258","aria-label":"Hidden logical pixel indexes",oninput:e=>{d.hidden=e.target.value.trim()?e.target.value.split(",").map(v=>v.trim()===""?null:Number(v.trim())):[];setDirty()}});
-  const relay=el("input",{type:"text",value:(d.relay_pixels||[]).join(", "),placeholder:"Optional: 86","aria-label":"Confirmed power relay pixel indexes",oninput:e=>{d.relay_pixels=e.target.value.trim()?e.target.value.split(",").map(v=>v.trim()===""?null:Number(v.trim())):[];setDirty()}});
   const add=el("button",{text:"+ Add run",disabled:d.runs.length>=12,onclick:()=>{d.runs.push({name:"New run",count:50,reverse:false});setDirty();renderControllers()}});
-  list.append(el("div",{class:"device"},[head,runs,el("div",{class:"device-bottom"},[label("Hidden pixels (zero-based, comma-separated)",hidden),label("Power relay pixels (confirmed on/off outputs only)",relay),add])]));
+  list.append(el("div",{class:"device"},[head,runs,el("div",{class:"device-bottom"},[label("Hidden pixels (zero-based, comma-separated)",hidden),add])]));
  });
  renderDiscovery();buttons();
 }
-$("addController").onclick=()=>{draft.controllers.push({name:"New controller",ip:"",enabled:false,hidden:[],relay_pixels:[],runs:[{name:"New run",count:50,reverse:false}]});setDirty();renderControllers()};
+$("addController").onclick=()=>{draft.controllers.push({name:"New controller",ip:"",enabled:false,hidden:[],runs:[{name:"New run",count:50,reverse:false}]});setDirty();renderControllers()};
 function busy(){return status&&["preparing","running","waiting","stopping"].includes(status.job.state)}
 function buttons(){if(!cfg)return;const locked=busy()||cfg.armed||actionBusy;
  $("save").disabled=$("saveTuning").disabled=!dirty||locked;$("check").disabled=dirty||busy()||actionBusy;$("run").disabled=dirty||busy()||actionBusy;
@@ -155,7 +154,7 @@ function renderSetupChecks(devices){
    ])))
   ]);
   if(c.outputs.length){
-   details.append(el("div",{class:"setup-outputs"},[el("strong",{text:"WLED outputs"}),...c.outputs.map(o=>el("p",{class:"small",text:o.start+"–"+o.end+" · "+o.count+" pixels · "+(o.binary?"Binary on/off · verify purpose"+(o.gpio!==undefined?" · GPIO "+o.gpio:""):o.network?"Network"+(o.target?" → "+o.target:""):"Local output")}))]));
+   details.append(el("div",{class:"setup-outputs"},[el("strong",{text:"WLED outputs"}),...c.outputs.map(o=>el("p",{class:"small",text:o.start+"–"+o.end+" · "+o.count+" pixels · "+(o.binary?"Non-light output · automatically omitted"+(o.gpio!==undefined?" · GPIO "+o.gpio:""):o.network?"Network"+(o.target?" → "+o.target:""):"Local output")}))]));
   }
   details.open=c.status==="error"||c.status==="review";
   return details;
@@ -212,7 +211,7 @@ $("copyLogs").onclick=async()=>{
 setInterval(refreshLogs,1500);
 function lead(){return cfg?.cue_enabled?60:10}
 function total(){return lead()+(cfg?.duration??60)}
-function updateTimeline(){const timeline=$("timeline"),camera=cfg.white_style==="camera_drop",intro=camera?cfg.camera_intro_ms/1000:0;timeline.replaceChildren(...[(cfg.cue_enabled?[6,"#29c5da"]:null),(cfg.cue_enabled?[44,"#a38545"]:null),[10,"#f5b74e"],(camera?[intro,"#f5efe0"]:null),[cfg.duration*.23-intro,"#bd69fb"],[cfg.duration*.25,"#46dbe1"],[cfg.duration*.26,"#4e7cf4"],[cfg.duration*.26,"#f5d9a2"]].filter(Boolean).map(([n,c])=>{const a=el("div");a.style.flex=n;a.style.background=c;return a}));$("scrub").max=total();$("previewDrop").hidden=!camera;$("cameraLegend").hidden=!camera;$("openingLegend").textContent=camera?"Club drop":"White bursts + fireworks";$("cueLegend").hidden=!cfg.cue_enabled;$("previewCue").hidden=!cfg.cue_enabled;$("scheduleLead").textContent=cfg.cue_enabled?"One-minute warning starts 60 seconds earlier":"Countdown starts 10 seconds earlier";const dev=cfg.controllers.filter(d=>d.enabled),count=dev.reduce((s,d)=>s+d.runs.reduce((a,r)=>a+r.count,0),0);const relayCount=dev.reduce((s,d)=>s+(d.relay_pixels||[]).length,0);$("previewSummary").textContent=(count-relayCount)+" LED pixels"+(relayCount?" + "+relayCount+" relay":"")+" · "+dev.length+" controller"+(dev.length!==1?"s":"")+" · no commands sent"}
+function updateTimeline(){const timeline=$("timeline"),camera=cfg.white_style==="camera_drop",intro=camera?cfg.camera_intro_ms/1000:0;timeline.replaceChildren(...[(cfg.cue_enabled?[6,"#29c5da"]:null),(cfg.cue_enabled?[44,"#a38545"]:null),[10,"#f5b74e"],(camera?[intro,"#f5efe0"]:null),[cfg.duration*.23-intro,"#bd69fb"],[cfg.duration*.25,"#46dbe1"],[cfg.duration*.26,"#4e7cf4"],[cfg.duration*.26,"#f5d9a2"]].filter(Boolean).map(([n,c])=>{const a=el("div");a.style.flex=n;a.style.background=c;return a}));$("scrub").max=total();$("previewDrop").hidden=!camera;$("cameraLegend").hidden=!camera;$("openingLegend").textContent=camera?"Club drop":"White bursts + fireworks";$("cueLegend").hidden=!cfg.cue_enabled;$("previewCue").hidden=!cfg.cue_enabled;$("scheduleLead").textContent=cfg.cue_enabled?"One-minute warning starts 60 seconds earlier":"Countdown starts 10 seconds earlier";const dev=cfg.controllers.filter(d=>d.enabled),count=dev.reduce((s,d)=>s+d.runs.reduce((a,r)=>a+r.count,0),0);$("previewSummary").textContent=count+" configured pixels · "+dev.length+" controller"+(dev.length!==1?"s":"")+" · no commands sent"}
 $("play").onclick=()=>{if(previewT>=total())previewT=0;playing=!playing;$("play").textContent=playing?"❚❚ Pause":"▶ Play";lastTick=performance.now();requestFrame(true)};
 function jump(t,play=false){previewT=t;if(play){playing=true;$("play").textContent="❚❚ Pause"}lastTick=performance.now();requestFrame(true)}
 $("restart").onclick=()=>jump(0);
